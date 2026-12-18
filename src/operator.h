@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -70,6 +71,42 @@ class HasConfigAwareSupports {
   static constexpr bool value = decltype(Test<Provider>(0))::value;
 };
 
+inline bool IsNineToothedDisabled() {
+  const char* value = std::getenv("INFINI_OPS_DISABLE_NINETOOTHED");
+  return value && std::string_view(value) == "1";
+}
+
+constexpr bool IsNineToothedGpuDevice(Device::Type dev_type) {
+#if defined(WITH_NINETOOTHED)
+  return dev_type == Device::Type::kNvidia ||
+         dev_type == Device::Type::kHygon ||
+         dev_type == Device::Type::kIluvatar ||
+         dev_type == Device::Type::kMetax ||
+         dev_type == Device::Type::kMoore;
+#else
+  (void)dev_type;
+  return false;
+#endif
+}
+
+constexpr bool IsNineToothedDevice(Device::Type dev_type) {
+#if defined(WITH_NINETOOTHED)
+  return IsNineToothedGpuDevice(dev_type) || dev_type == Device::Type::kAscend;
+#else
+  (void)dev_type;
+  return false;
+#endif
+}
+
+// Preserved for Ascend native FlashAttention dispatch checks.
+inline bool PreferNineToothedAscend() {
+#if defined(WITH_NINETOOTHED) && defined(WITH_ASCEND)
+  return !IsNineToothedDisabled();
+#else
+  return false;
+#endif
+}
+
 struct CacheKey {
   std::size_t hash;
 
@@ -86,8 +123,32 @@ struct CacheKey {
     return key;
   }
 
+  void AbsorbDispatchState(bool enabled) { Absorb(enabled); }
+
+  void AbsorbAlignment(const Tensor& tensor, std::uintptr_t alignment) {
+    Absorb(reinterpret_cast<std::uintptr_t>(tensor.data()) % alignment == 0);
+  }
+
  private:
+  void AbsorbAlignment(const Tensor& t) {
+    if (IsNineToothedGpuDevice(t.device().type())) {
+      const bool aligned =
+          reinterpret_cast<std::uintptr_t>(t.data()) % 16 == 0;
+      HashCombine(hash, aligned);
+      HashCombine(scalar_hash, aligned);
+    }
+  }
+
+  void Absorb(const std::optional<Tensor>& t) {
+    HashCombine(hash, t);
+    HashCombine(scalar_hash, t);
+    if (t) {
+      AbsorbAlignment(*t);
+    }
+  }
+
   void Absorb(const Tensor& t) {
+    AbsorbAlignment(t);
     HashCombine(hash, t);
     tensors.push_back(t);
   }
@@ -95,8 +156,7 @@ struct CacheKey {
   void Absorb(const std::vector<Tensor>& ts) {
     HashCombine(hash, ts.size());
     for (const auto& t : ts) {
-      HashCombine(hash, t);
-      tensors.push_back(t);
+      Absorb(t);
     }
   }
 
@@ -123,7 +183,7 @@ std::vector<std::size_t> ListToVector(List<values...>) {
 }
 
 template <typename ValueType, auto... values>
-bool ListContains(ValueType value, List<values...>) {
+constexpr bool ListContains(ValueType value, List<values...>) {
   return ((value == static_cast<ValueType>(values)) || ...);
 }
 
@@ -476,6 +536,15 @@ class Operator : public OperatorBase {
         cache;
     static thread_local std::size_t generation{0};
 
+    if constexpr (HasAnyNineToothedImplementation()) {
+      static thread_local bool previous_disabled = false;
+      const bool disabled = detail::IsNineToothedDisabled();
+      if (disabled != previous_disabled) {
+        cache.clear();
+        previous_disabled = disabled;
+      }
+    }
+
     const auto cache_generation =
         cache_generation_.load(std::memory_order_relaxed);
     if (generation != cache_generation) {
@@ -499,10 +568,19 @@ class Operator : public OperatorBase {
       effective_config = resolved_config.get();
     }
 
+    const auto make_key = [&] {
+      auto key = CacheKeyBuilder<Key>{}(*effective_config, args...);
+#if defined(WITH_NINETOOTHED) && defined(WITH_ASCEND)
+      if (detail::FirstDeviceType(args...) == Device::Type::kAscend) {
+        key.AbsorbDispatchState(detail::PreferNineToothedAscend());
+      }
+#endif
+      return key;
+    };
 #if defined(INFINI_OPS_ENABLE_HOST_RANGE_PROFILING)
     auto key = [&]() {
       HostRangeScope host_range_cache_key{HostRangeLayer::kCacheKey};
-      return CacheKeyBuilder<Key>{}(*effective_config, args...);
+      return make_key();
     }();
     detail::TraceOperatorCall<Key>(key, *effective_config);
     detail::TraceOperatorCallDetailed<Key>(key, *effective_config);
@@ -519,7 +597,7 @@ class Operator : public OperatorBase {
       it = cache.emplace(std::move(key), std::move(new_op)).first;
     }
 #else
-    auto key = CacheKeyBuilder<Key>{}(*effective_config, args...);
+    auto key = make_key();
     detail::TraceOperatorCall<Key>(key, *effective_config);
     detail::TraceOperatorCallDetailed<Key>(key, *effective_config);
 
@@ -576,6 +654,23 @@ class Operator : public OperatorBase {
 
   static Config DefaultConfig(Device::Type dev_type) {
     const auto default_index = DefaultImplementationIndex(dev_type);
+#if defined(WITH_NINETOOTHED)
+    if (detail::IsNineToothedDevice(dev_type)) {
+      bool has_slot9 = false;
+      DispatchFunc<ActiveDevices<Key>>(
+          dev_type,
+          [&](auto device_tag) {
+            constexpr Device::Type kDev = decltype(device_tag)::value;
+            has_slot9 = detail::ListContains(
+                std::size_t{9},
+                typename ActiveImplementations<Key, kDev>::type{});
+          },
+          "Operator::DefaultConfig");
+      if (has_slot9) {
+        return Config::Automatic();
+      }
+    }
+#endif
     if constexpr (detail::AutomaticDefault<Key>::value) {
       return Config::Automatic();
     }
@@ -623,6 +718,31 @@ class Operator : public OperatorBase {
   static constexpr std::size_t implementation_index_{implementation_index};
 
  private:
+  static constexpr bool HasAnyNineToothedImplementation() {
+#if defined(WITH_NINETOOTHED)
+    return detail::ListContains(
+               std::size_t{9},
+               typename ActiveImplementations<Key, Device::Type::kNvidia>::type{}) ||
+           detail::ListContains(
+               std::size_t{9},
+               typename ActiveImplementations<Key, Device::Type::kHygon>::type{}) ||
+           detail::ListContains(
+               std::size_t{9},
+               typename ActiveImplementations<Key, Device::Type::kIluvatar>::type{}) ||
+           detail::ListContains(
+               std::size_t{9},
+               typename ActiveImplementations<Key, Device::Type::kMetax>::type{}) ||
+           detail::ListContains(
+               std::size_t{9},
+               typename ActiveImplementations<Key, Device::Type::kMoore>::type{}) ||
+           detail::ListContains(
+               std::size_t{9},
+               typename ActiveImplementations<Key, Device::Type::kAscend>::type{});
+#else
+    return false;
+#endif
+  }
+
   template <auto first, auto... rest>
   static constexpr std::size_t FirstActiveImplementationIndex(
       List<first, rest...>) {
@@ -714,7 +834,13 @@ class Operator : public OperatorBase {
           constexpr Device::Type kDev = decltype(device_tag)::value;
           using Implementations =
               typename ActiveImplementations<Key, kDev>::type;
+          constexpr bool kHasNineToothed =
+              detail::IsNineToothedDevice(kDev) &&
+              detail::ListContains(std::size_t{9}, Implementations{});
+          const bool disable_nt =
+              kHasNineToothed && detail::IsNineToothedDisabled();
           const bool automatic =
+              (disable_nt && config.implementation_index() == 9) ||
               config.implementation_index() == Config::kAutomaticImplementation;
           const auto construct = [&](auto implementation_tag) {
             constexpr std::size_t kImplementationIndex =
@@ -757,7 +883,20 @@ class Operator : public OperatorBase {
           if (automatic) {
             // Selection has no kernel side effects. A constructor failure is
             // propagated, never treated as permission to try another provider.
+            if constexpr (kHasNineToothed) {
+              if (!disable_nt) {
+                construct(ValueTag<std::size_t{9}>{});
+              }
+              if (matched) {
+                return;
+              }
+            }
             for (const auto index : detail::ListToVector(Implementations{})) {
+              if constexpr (kHasNineToothed) {
+                if (index == 9) {
+                  continue;
+                }
+              }
               detail::DispatchImplementation(index, construct,
                                              "Operator::Make(automatic)",
                                              Implementations{});

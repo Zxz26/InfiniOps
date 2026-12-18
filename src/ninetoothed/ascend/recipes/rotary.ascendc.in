@@ -1,0 +1,186 @@
+// Query [tokens, heads, head_dim]. Rotate the two halves using cached sin and cos.
+extern "C" __global__ __aicore__ void nt_ascend_rope_neox_@TAG@_kernel(
+    GM_ADDR positions_gm, GM_ADDR query_gm, GM_ADDR cos_sin_gm,
+    int64_t num_tokens, int64_t num_heads, int64_t rot_dim,
+    int64_t token_stride, int64_t head_stride, int64_t rope_offset,
+    int32_t inverse_flag) {
+  KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+#ifdef __DAV_C220_CUBE__
+  return;
+#endif
+  int64_t bid = (int64_t)GetBlockIdx();
+  int64_t bnum = (int64_t)GetBlockNum();
+
+  // For Decode (small num_tokens), split heads across cores (4 heads/group)
+  // For Prefill (large num_tokens), split tokens across cores (all heads per core)
+  const bool split_heads = (num_tokens < 48 && num_heads > 4);
+  const int64_t h_step = split_heads ? 4 : num_heads;
+  const int64_t head_groups = (num_heads + h_step - 1) / h_step;
+  const int64_t total_work = num_tokens * head_groups;
+  const int64_t per = (total_work + bnum - 1) / bnum;
+  const int64_t w0 = bid * per;
+  int64_t w1 = w0 + per;
+  if (w1 > total_work) w1 = total_work;
+  if (w0 >= w1) return;
+
+  constexpr int32_t H_CHUNK = 32;
+  int32_t rdim = (int32_t)rot_dim;
+  int32_t half_dim = rdim / 2;
+
+  TPipe pipe;
+  TBuf<QuePosition::VECCALC> vbuf;
+  int32_t total_ub = 64 + rdim * 6 + H_CHUNK * rdim * 6 + 6 * H_CHUNK * half_dim * 4 + 512;
+  pipe.InitBuffer(vbuf, total_ub);
+  LocalTensor<uint8_t> raw = vbuf.Get<uint8_t>();
+  int32_t off = 0;
+
+  LocalTensor<int64_t> ub_pos = raw[off].ReinterpretCast<int64_t>();
+  off += 64;
+  LocalTensor<@TYPE@> ub_cs_low = raw[off].ReinterpretCast<@TYPE@>();
+  off += rdim * 2;
+  LocalTensor<float> ub_cs_f = raw[off].ReinterpretCast<float>();
+  off += rdim * 4;
+  LocalTensor<@TYPE@> ub_q_low = raw[off].ReinterpretCast<@TYPE@>();
+  off += H_CHUNK * rdim * 2;
+  LocalTensor<float> ub_q_f = raw[off].ReinterpretCast<float>();
+  off += H_CHUNK * rdim * 4;
+  LocalTensor<float> ub_t1 = raw[off].ReinterpretCast<float>();
+  off += H_CHUNK * half_dim * 4;
+  LocalTensor<float> ub_t2 = raw[off].ReinterpretCast<float>();
+  off += H_CHUNK * half_dim * 4;
+  LocalTensor<float> ub_t3 = raw[off].ReinterpretCast<float>();
+  off += H_CHUNK * half_dim * 4;
+  LocalTensor<float> ub_t4 = raw[off].ReinterpretCast<float>();
+  off += H_CHUNK * half_dim * 4;
+  LocalTensor<float> ub_y1 = raw[off].ReinterpretCast<float>();
+  off += H_CHUNK * half_dim * 4;
+  LocalTensor<float> ub_y2 = raw[off].ReinterpretCast<float>();
+
+  GlobalTensor<int64_t> gt_pos;
+  gt_pos.SetGlobalBuffer((__gm__ int64_t*)positions_gm);
+  GlobalTensor<@TYPE@> gt_q;
+  gt_q.SetGlobalBuffer((__gm__ @TYPE@*)query_gm);
+  GlobalTensor<@TYPE@> gt_cs;
+  gt_cs.SetGlobalBuffer((__gm__ @TYPE@*)cos_sin_gm);
+
+  bool contiguous_heads = (head_stride == rot_dim && rope_offset == 0 &&
+                           (((uintptr_t)query_gm & 31) == 0) &&
+                           ((token_stride & 15) == 0));
+
+  int64_t last_t = -1;
+  LocalTensor<float> cos_f = ub_cs_f[0];
+  LocalTensor<float> sin_f = ub_cs_f[half_dim];
+
+  for (int64_t w = w0; w < w1; ++w) {
+    int64_t t = w / head_groups;
+    int64_t hg = w % head_groups;
+    int64_t h_beg = hg * h_step;
+    int64_t h_end = h_beg + h_step;
+    if (h_end > num_heads) h_end = num_heads;
+
+    if (t != last_t) {
+      last_t = t;
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      DataCopyExtParams cp_pos{1, 8, 0, 0, 0};
+      DataCopyPadExtParams<int64_t> pad_pos{false, 0, 0, 0};
+      DataCopyPad(ub_pos, gt_pos[t], cp_pos, pad_pos);
+      SetFlag<HardEvent::MTE2_S>(0);
+      WaitFlag<HardEvent::MTE2_S>(0);
+      int64_t pos = ub_pos.GetValue(0);
+
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      DataCopy(ub_cs_low, gt_cs[pos * rot_dim], (uint32_t)rdim);
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+      Cast(ub_cs_f, ub_cs_low, RoundMode::CAST_NONE, rdim);
+      PipeBarrier<PIPE_V>();
+      if (inverse_flag != 0) {
+        Muls(sin_f, sin_f, -1.0f, half_dim);
+        PipeBarrier<PIPE_V>();
+      }
+    }
+
+    for (int64_t h0 = h_beg; h0 < h_end; h0 += H_CHUNK) {
+      int32_t hn = (int32_t)((h_end - h0 < H_CHUNK) ? (h_end - h0) : H_CHUNK);
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      if (contiguous_heads) {
+        DataCopy(ub_q_low, gt_q[t * token_stride + h0 * head_stride], (uint32_t)(hn * rdim));
+      } else {
+        for (int32_t hi = 0; hi < hn; ++hi) {
+          int64_t qoff = t * token_stride + (h0 + hi) * head_stride + rope_offset;
+          if ((((uintptr_t)query_gm & 31) == 0) && ((qoff & 15) == 0)) {
+            DataCopy(ub_q_low[hi * rdim], gt_q[qoff], (uint32_t)rdim);
+          } else {
+            DataCopyExtParams cp_q{1, (uint32_t)(rdim * 2), 0, 0, 0};
+            DataCopyPadExtParams<@TYPE@> pad_q{false, 0, 0, (@TYPE@)0};
+            DataCopyPad(ub_q_low[hi * rdim], gt_q[qoff], cp_q, pad_q);
+          }
+        }
+      }
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+
+      Cast(ub_q_f, ub_q_low, RoundMode::CAST_NONE, hn * rdim);
+      PipeBarrier<PIPE_V>();
+
+      for (int32_t hi = 0; hi < hn; ++hi) {
+        LocalTensor<float> x1 = ub_q_f[hi * rdim];
+        LocalTensor<float> x2 = ub_q_f[hi * rdim + half_dim];
+        Mul(ub_t1[hi * half_dim], x1, cos_f, half_dim);
+        Mul(ub_t2[hi * half_dim], x2, sin_f, half_dim);
+        Mul(ub_t3[hi * half_dim], x2, cos_f, half_dim);
+        Mul(ub_t4[hi * half_dim], x1, sin_f, half_dim);
+      }
+      PipeBarrier<PIPE_V>();
+
+      Sub(ub_y1, ub_t1, ub_t2, hn * half_dim);
+      Add(ub_y2, ub_t3, ub_t4, hn * half_dim);
+      PipeBarrier<PIPE_V>();
+
+      for (int32_t hi = 0; hi < hn; ++hi) {
+        Cast(ub_q_low[hi * rdim], ub_y1[hi * half_dim], RoundMode::@ROUND@, half_dim);
+        Cast(ub_q_low[hi * rdim + half_dim], ub_y2[hi * half_dim], RoundMode::@ROUND@, half_dim);
+      }
+      PipeBarrier<PIPE_V>();
+
+      SetFlag<HardEvent::V_MTE3>(0);
+      WaitFlag<HardEvent::V_MTE3>(0);
+      if (contiguous_heads) {
+        DataCopy(gt_q[t * token_stride + h0 * head_stride], ub_q_low, (uint32_t)(hn * rdim));
+      } else {
+        for (int32_t hi = 0; hi < hn; ++hi) {
+          int64_t qoff = t * token_stride + (h0 + hi) * head_stride + rope_offset;
+          if ((((uintptr_t)query_gm & 31) == 0) && ((qoff & 15) == 0)) {
+            DataCopy(gt_q[qoff], ub_q_low[hi * rdim], (uint32_t)rdim);
+          } else {
+            DataCopyExtParams cp_qo{1, (uint32_t)(rdim * 2), 0, 0, 0};
+            DataCopyPad(gt_q[qoff], ub_q_low[hi * rdim], cp_qo);
+          }
+        }
+      }
+      SetFlag<HardEvent::MTE3_S>(0);
+      WaitFlag<HardEvent::MTE3_S>(0);
+    }
+  }
+}
+
+extern "C" int launch_nt_ascend_rope_neox_@TAG@(
+    int64_t positions_ptr, int64_t query_ptr, int64_t cos_sin_ptr,
+    int64_t num_tokens, int64_t num_heads, int64_t rot_dim,
+    int64_t token_stride, int64_t head_stride, int64_t rope_offset,
+    int32_t inverse_flag, aclrtStream nt_stream) {
+  if (num_tokens <= 0 || num_heads <= 0) return 0;
+  const bool split_heads = (num_tokens < 48 && num_heads > 4);
+  const int64_t h_step = split_heads ? 4 : num_heads;
+  const int64_t head_groups = (num_heads + h_step - 1) / h_step;
+  const int64_t total_work = num_tokens * head_groups;
+  uint32_t blocks = (uint32_t)(total_work > 48 ? 48 : total_work);
+  nt_ascend_rope_neox_@TAG@_kernel<<<blocks, nullptr, nt_stream>>>(
+      (GM_ADDR)(uintptr_t)positions_ptr, (GM_ADDR)(uintptr_t)query_ptr,
+      (GM_ADDR)(uintptr_t)cos_sin_ptr, num_tokens, num_heads, rot_dim,
+      token_stride, head_stride, rope_offset, inverse_flag);
+  return 0;
+}

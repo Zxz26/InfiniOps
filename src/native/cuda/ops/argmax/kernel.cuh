@@ -1,10 +1,10 @@
 #ifndef INFINI_OPS_CUDA_ARGMAX_KERNEL_CUH_
 #define INFINI_OPS_CUDA_ARGMAX_KERNEL_CUH_
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cub/device/device_reduce.cuh>
+#include <stdexcept>
 
 namespace infini::ops::cuda_argmax_detail {
 
@@ -19,7 +19,7 @@ std::size_t WorkspaceSize(std::size_t numel) {
       nullptr, cub_workspace_size, static_cast<const T*>(nullptr),
       static_cast<cub::KeyValuePair<int, T>*>(nullptr),
       static_cast<int>(numel));
-  assert(error == 0 && "`CudaArgmax` failed to query CUB workspace");
+  if (error != 0) throw std::runtime_error("CudaArgmax failed to query CUB workspace");
 
   return Align256(sizeof(cub::KeyValuePair<int, T>)) + cub_workspace_size;
 }
@@ -41,7 +41,7 @@ void Launch(void* workspace, std::size_t workspace_size, const T* input,
   auto error =
       cub::DeviceReduce::ArgMax(cub_workspace, cub_workspace_size, input,
                                 result, static_cast<int>(numel), stream);
-  assert(error == 0 && "`CudaArgmax` CUB reduction failed");
+  if (error != 0) throw std::runtime_error("CudaArgmax CUB reduction failed");
   StoreIndex<<<1, 1, 0, stream>>>(out, result);
 }
 

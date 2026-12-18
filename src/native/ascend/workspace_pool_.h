@@ -2,7 +2,6 @@
 #define INFINI_OPS_ASCEND_WORKSPACE_POOL__H_
 
 #include <algorithm>
-#include <cassert>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +9,8 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -54,12 +55,6 @@ class WorkspacePool {
       }
     }
 
-    // Slow path: look up arena in the map under lock.
-    assert(!capturing_ &&
-           "`WorkspacePool`: `aclrtMalloc` on slow path during graph "
-           "capture. Ensure all operators run at least once during "
-           "eager warmup.");
-
     std::lock_guard<std::mutex> lock(mutex_);
 
     SlotKey key{stream, slot};
@@ -72,13 +67,19 @@ class WorkspacePool {
     auto* arena = owned.get();
 
     if (needed > arena->capacity) {
+      if (capturing_) {
+        throw std::runtime_error("Ascend workspace must be grown before graph capture");
+      }
       const auto new_capacity = NextCapacity(arena->capacity, needed);
+      if (arena->buf != nullptr) {
+        retained_arenas_.reserve(retained_arenas_.size() + 1);
+      }
       void* new_buf = nullptr;
-
-      if (new_capacity > 0) {
-        auto ret =
-            aclrtMalloc(&new_buf, new_capacity, ACL_MEM_MALLOC_NORMAL_ONLY);
-        assert(ret == ACL_SUCCESS && "`WorkspacePool`: `aclrtMalloc` failed");
+      const auto status =
+          aclrtMalloc(&new_buf, new_capacity, ACL_MEM_MALLOC_HUGE_FIRST);
+      if (status != ACL_SUCCESS) {
+        throw std::runtime_error("Ascend workspace allocation failed with ACL status " +
+                                 std::to_string(status));
       }
 
       // CANN RI graphs capture the raw workspace address. A graph may outlive
@@ -102,11 +103,10 @@ class WorkspacePool {
     return *arena;
   }
 
-  // Set to true before NPUGraph capture, false after.  When true,
-  // the slow path (which calls `aclrtMalloc`) triggers an assert
-  // failure — a safety net against accidental device allocations
-  // being recorded into the graph.
-  void set_capture_mode(bool capturing) { capturing_ = capturing; }
+  void set_capture_mode(bool capturing) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    capturing_ = capturing;
+  }
 
   ~WorkspacePool() {
     for (auto& arena : retained_arenas_) {

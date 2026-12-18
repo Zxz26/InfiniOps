@@ -210,24 +210,130 @@ if(WITH_NINETOOTHED)
     message(STATUS "NineToothed codegen Python: ${_ninetoothed_python}")
 
     set(_ninetoothed_output_dir "${CMAKE_CURRENT_BINARY_DIR}/ninetoothed")
-    set(_ninetoothed_generator_args
-        "${PROJECT_SOURCE_DIR}/scripts/generate_ninetoothed_ops.py"
-        --output-dir "${_ninetoothed_output_dir}")
+    set(INFINI_OPS_NINETOOTHED_INCLUDE_DIRS "${_ninetoothed_output_dir}")
+    set(INFINI_OPS_NINETOOTHED_SOURCES)
 
-    execute_process(
-        COMMAND "${_ninetoothed_python}" ${_ninetoothed_generator_args}
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-        RESULT_VARIABLE _ninetoothed_generation_result
-    )
+    if(WITH_NVIDIA)
+        set(_nvidia_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/nvidia")
+        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/nvidia_kernels.cpp")
+        add_custom_target(nvidia_ninetoothed_codegen
+            COMMAND "${_ninetoothed_python}" "${_nvidia_codegen}/build.py"
+                    "${_ninetoothed_output_dir}"
+            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
+                       "${_ninetoothed_output_dir}/nvidia_kernels.hpp"
+                       "${_ninetoothed_output_dir}/nvidia_aot.hpp"
+            VERBATIM)
+        add_dependencies(infiniops nvidia_ninetoothed_codegen)
+    elseif(WITH_HYGON)
+        if(DEFINED DTK_ROOT AND NOT "${DTK_ROOT}" STREQUAL "")
+            set(_hygon_dtk_root "${DTK_ROOT}")
+        elseif(DEFINED ENV{DTK_ROOT} AND NOT "$ENV{DTK_ROOT}" STREQUAL "")
+            set(_hygon_dtk_root "$ENV{DTK_ROOT}")
+        else()
+            set(_hygon_dtk_root "/opt/dtk")
+        endif()
 
-    if(NOT _ninetoothed_generation_result EQUAL 0)
-        message(FATAL_ERROR "Generating NineToothed operator sources failed with `${_ninetoothed_python}`. Set `NINETOOTHED_PYTHON_EXECUTABLE` to a Python with `ninetoothed`, `ntops`, `triton`, `sympy`, and CUDA dependencies installed.")
+        set(_hygon_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/hygon")
+        set(_hygon_nt_source "${_ninetoothed_output_dir}/hygon_kernels.cpp")
+        set_source_files_properties("${_hygon_nt_source}" PROPERTIES GENERATED TRUE)
+
+        add_custom_target(hygon_ninetoothed_codegen
+            COMMAND "${_ninetoothed_python}" "${_hygon_codegen}/build.py"
+                    "${_ninetoothed_output_dir}"
+            BYPRODUCTS "${_hygon_nt_source}"
+                       "${_ninetoothed_output_dir}/hygon_kernels.hpp"
+                       "${_ninetoothed_output_dir}/hygon_aot.hpp"
+            VERBATIM)
+
+        # Compile hygon_kernels.cpp in its own C++ object target without DTK's
+        # CUDA compatibility headers to avoid float2/double2 collisions with HIP.
+        add_library(infini_ops_hygon_nt OBJECT "${_hygon_nt_source}")
+        add_dependencies(infini_ops_hygon_nt hygon_ninetoothed_codegen)
+        set_target_properties(infini_ops_hygon_nt PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            POSITION_INDEPENDENT_CODE ON)
+        target_compile_definitions(infini_ops_hygon_nt PRIVATE __HIP_PLATFORM_AMD__)
+        target_include_directories(infini_ops_hygon_nt PRIVATE
+            "${_ninetoothed_output_dir}"
+            "${_hygon_dtk_root}/include"
+            "${_hygon_dtk_root}/hip/include")
+
+        find_library(_hygon_amdhip64_lib amdhip64
+            HINTS "${_hygon_dtk_root}/lib"
+                  "${_hygon_dtk_root}/hip/lib"
+                  "${_hygon_dtk_root}/lib64"
+            REQUIRED)
+
+        add_dependencies(infiniops hygon_ninetoothed_codegen)
+        target_sources(infiniops PRIVATE $<TARGET_OBJECTS:infini_ops_hygon_nt>)
+        target_link_libraries(infiniops PRIVATE "${_hygon_amdhip64_lib}")
+    elseif(WITH_ILUVATAR)
+        set(_iluvatar_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/iluvatar")
+        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/iluvatar_kernels.cpp")
+        add_custom_target(iluvatar_ninetoothed_codegen
+            COMMAND "${_ninetoothed_python}" "${_iluvatar_codegen}/build.py"
+                    "${_ninetoothed_output_dir}"
+            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
+                       "${_ninetoothed_output_dir}/iluvatar_kernels.hpp"
+                       "${_ninetoothed_output_dir}/iluvatar_aot.hpp"
+            VERBATIM)
+        add_dependencies(infiniops iluvatar_ninetoothed_codegen)
+        target_include_directories(infiniops PRIVATE "$ENV{CUDA_HOME}/include")
+        find_library(ILUVATAR_DRIVER cuda HINTS "$ENV{CUDA_HOME}/lib64" REQUIRED)
+        target_link_libraries(infiniops PRIVATE "${ILUVATAR_DRIVER}")
+    elseif(WITH_METAX)
+        set(_metax_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/metax")
+        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/metax_kernels.cpp")
+        add_custom_target(metax_ninetoothed_codegen
+            COMMAND "${_ninetoothed_python}" "${_metax_codegen}/build.py"
+                    "${_ninetoothed_output_dir}"
+            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
+                       "${_ninetoothed_output_dir}/metax_kernels.hpp"
+                       "${_ninetoothed_output_dir}/metax_aot.hpp"
+            VERBATIM)
+        add_dependencies(infiniops metax_ninetoothed_codegen)
+    elseif(WITH_MOORE)
+        set(_moore_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/moore")
+        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/moore_kernels.cpp")
+        add_custom_target(moore_ninetoothed_codegen
+            COMMAND "${_ninetoothed_python}" "${_moore_codegen}/build.py"
+                    "${_ninetoothed_output_dir}"
+            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
+                       "${_ninetoothed_output_dir}/moore_kernels.hpp"
+                       "${_ninetoothed_output_dir}/moore_aot.hpp"
+            VERBATIM)
+        add_dependencies(infiniops moore_ninetoothed_codegen)
+    elseif(WITH_ASCEND)
+        set(NINETOOTHED_ASCEND_ARCH "dav-c220-vec" CACHE STRING "NineToothed AscendC target")
+        set(_ninetoothed_generator_args
+            "${PROJECT_SOURCE_DIR}/scripts/generate_ninetoothed_ops.py"
+            --output-dir "${_ninetoothed_output_dir}"
+            --device ascend --arch "${NINETOOTHED_ASCEND_ARCH}")
+        execute_process(
+            COMMAND "${_ninetoothed_python}" ${_ninetoothed_generator_args}
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE _ninetoothed_generation_result
+        )
+        if(NOT _ninetoothed_generation_result EQUAL 0)
+            message(FATAL_ERROR "Generating NineToothed AscendC operator sources failed with `${_ninetoothed_python}`.")
+        endif()
+        include("${_ninetoothed_output_dir}/manifest.cmake")
+        foreach(_nt_src ${INFINI_OPS_NINETOOTHED_SOURCES})
+            if(_nt_src MATCHES "\\.o$")
+                set_source_files_properties("${_nt_src}" PROPERTIES
+                    EXTERNAL_OBJECT TRUE
+                    GENERATED TRUE)
+            endif()
+        endforeach()
     endif()
 
-    include("${_ninetoothed_output_dir}/manifest.cmake")
+    target_compile_definitions(infiniops PUBLIC WITH_NINETOOTHED=1)
     target_include_directories(infiniops PRIVATE
         ${INFINI_OPS_NINETOOTHED_INCLUDE_DIRS})
-    target_sources(infiniops PRIVATE ${INFINI_OPS_NINETOOTHED_SOURCES})
+    if(INFINI_OPS_NINETOOTHED_SOURCES)
+        target_sources(infiniops PRIVATE ${INFINI_OPS_NINETOOTHED_SOURCES})
+    endif()
 endif()
 
 if(WITH_TRITON OR GENERATE_PYTHON_BINDINGS)
@@ -1436,13 +1542,16 @@ if(GENERATE_OPERATOR_CALL_INSTANTIATIONS)
             "-I${PROJECT_SOURCE_DIR}/generated"
             "-I${PROJECT_SOURCE_DIR}/generated/include"
             ${INFINI_RT_INCLUDE_FLAGS})
-        foreach(_dir IN LISTS TORCH_INCLUDE_DIRS CUDAToolkit_INCLUDE_DIRS)
+        foreach(_dir IN LISTS TORCH_INCLUDE_DIRS CUDAToolkit_INCLUDE_DIRS INFINI_OPS_NINETOOTHED_INCLUDE_DIRS)
             list(APPEND _iluvatar_call_instantiation_include_flags "-I${_dir}")
         endforeach()
 
         set(_iluvatar_call_instantiation_defs
             -DWITH_ILUVATAR=1
             -DINFINI_OPS_USE_OPERATOR_CALL_INSTANTIATIONS=1)
+        if(WITH_NINETOOTHED)
+            list(APPEND _iluvatar_call_instantiation_defs -DWITH_NINETOOTHED=1)
+        endif()
         if(INFINI_OPS_ENABLE_HOST_RANGE_PROFILING)
             list(APPEND _iluvatar_call_instantiation_defs
                 -DINFINI_OPS_ENABLE_HOST_RANGE_PROFILING=1)
@@ -1621,11 +1730,14 @@ if(GENERATE_PYTHON_BINDINGS)
             "-I${PROJECT_SOURCE_DIR}/generated"
             "-I${PROJECT_SOURCE_DIR}/generated/include"
             ${INFINI_RT_INCLUDE_FLAGS})
-        foreach(_dir IN LISTS TORCH_INCLUDE_DIRS CUDAToolkit_INCLUDE_DIRS)
+        foreach(_dir IN LISTS TORCH_INCLUDE_DIRS CUDAToolkit_INCLUDE_DIRS INFINI_OPS_NINETOOTHED_INCLUDE_DIRS)
             list(APPEND _iluvatar_dispatch_include_flags "-I${_dir}")
         endforeach()
 
         set(_iluvatar_dispatch_defs -DWITH_ILUVATAR=1)
+        if(WITH_NINETOOTHED)
+            list(APPEND _iluvatar_dispatch_defs -DWITH_NINETOOTHED=1)
+        endif()
         if(INFINI_OPS_ENABLE_HOST_RANGE_PROFILING)
             list(APPEND _iluvatar_dispatch_defs
                 -DINFINI_OPS_ENABLE_HOST_RANGE_PROFILING=1)
