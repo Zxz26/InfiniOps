@@ -39,19 +39,23 @@ def _make_patch_tiles(x, w, out):
 
     patch_tiles = patch.tile((16, 64)).tile((-1, 1)).expand((result.shape[0], -1))
     patch_tiles.dtype = patch_tiles.dtype.squeeze(1)
+
     return patch_tiles, weight_tiles, result
 
 
 def patch_layout_bias(x, w, bias, oc, out):
     patch_tiles, weight_tiles, result = _make_patch_tiles(x, w, out)
+
     return patch_tiles, weight_tiles, bias.tile((64, 64)), oc, result
 
 
 def patch_conv_bias(patch, weight, bias, oc, out):
     acc = ntl.zeros(out.shape, dtype=ntl.float32)
+
     for k_idx in range(weight.shape[0]):
         acc += ntl.dot(weight[k_idx], patch[k_idx])
-    # Clamp 1D bias offsets so arbitrary out_channels never read past bias.
+    # Clamp 1D bias offsets so arbitrary `out_channels` cannot read past the bias.
+
     off = ntl.minimum(bias.offsets(0), oc - 1)
     out = acc + ntl.load(bias.source.data_ptr() + off).to(ntl.float32)[:, None]
 
@@ -62,8 +66,10 @@ def patch_layout_plain(x, w, out):
 
 def patch_conv_plain(patch, weight, out):
     acc = ntl.zeros(out.shape, dtype=ntl.float32)
+
     for k_idx in range(weight.shape[0]):
         acc += ntl.dot(weight[k_idx], patch[k_idx])
+
     out = acc
 
 
@@ -82,6 +88,7 @@ def emit(out_dir, dtypes):
             nt.Tensor(0, dtype=nt.int64),
             make_spec(4),
         ]
+
         for variant, div_hints in (("conv", None), ("conv_aligned", _CONV_ALIGNED_DIV)):
             name = f"nt_iluvatar_{variant}_{suffix}"
             artifact = lower(

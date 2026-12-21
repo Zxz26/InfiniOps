@@ -164,6 +164,7 @@ class Operator<Convolution, Device::Type::kAscend> : public Convolution {
     }
 
     FormattedTensorCache(const FormattedTensorCache&) = delete;
+
     FormattedTensorCache& operator=(const FormattedTensorCache&) = delete;
 
     FormattedTensorCache(FormattedTensorCache&& o) noexcept
@@ -209,10 +210,15 @@ class Operator<Convolution, Device::Type::kAscend> : public Convolution {
 
    private:
     std::vector<int64_t> shape_;
+
     std::vector<int64_t> strides_;
+
     std::vector<int64_t> storage_shape_;
+
     aclDataType dtype_{ACL_DT_UNDEFINED};
+
     aclFormat format_{ACL_FORMAT_ND};
+
     mutable aclTensor* tensor_{nullptr};
   };
 
@@ -242,14 +248,23 @@ class Operator<Convolution, Device::Type::kAscend> : public Convolution {
   }
 
   bool transposed_{false};
+
   std::vector<int64_t> output_padding_;
+
   mutable FormattedTensorCache in_cache_;
+
   mutable FormattedTensorCache weight_cache_;
+
   mutable FormattedTensorCache bias_cache_;
+
   mutable FormattedTensorCache out_cache_;
+
   aclIntArray* stride_arr_{nullptr};
+
   aclIntArray* padding_arr_{nullptr};
+
   aclIntArray* dilation_arr_{nullptr};
+
   aclIntArray* output_padding_arr_{nullptr};
 };
 

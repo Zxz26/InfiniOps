@@ -12,6 +12,7 @@ template <>
 class Operator<Convolution, Device::Type::kMetax, 9> : public Convolution {
  public:
   using Convolution::Convolution;
+
   using Convolution::operator();
 
   static bool supports(Tensor input, Tensor weight, std::optional<Tensor> bias,

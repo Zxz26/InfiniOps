@@ -87,9 +87,13 @@ class Operator<Gelu, Device::Type::kAscend> : public Gelu {
   }
 
   int64_t approx_mode_{0};
+
   mutable ascend::AclTensorCache in_cache_;
+
   mutable ascend::AclTensorCache out_cache_;
+
   mutable aclOpExecutor* executor_{nullptr};
+
   mutable uint64_t ws_size_{0};
 };
 

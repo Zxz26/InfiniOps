@@ -253,6 +253,7 @@ def _materialize(out_dir: Path, name: str, source: str):
     spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
     return module
 
 
@@ -264,9 +265,11 @@ def emit(out_dir: Path, dtypes):
     def make_tensor(shape, dtype):
         return nt.Tensor(shape=shape, dtype=dtype, other=0)
 
-    # 1. Paged causal GQA prefill (TP=2 kv_heads=2 and TP=1 kv_heads=4).
+    # Export paged causal GQA prefill with `kv_heads=2` at TP=2 or
+    # `kv_heads=4` at TP=1.
     for kv_heads in (2, 4):
         q_heads = kv_heads * 7
+
         for nt_dtype, suffix in dtypes:
             ntl_dtype = "bfloat16" if suffix == "bf16" else "float16"
             mod = _materialize(
@@ -315,17 +318,21 @@ def emit(out_dir: Path, dtypes):
             )
             exported.append(name)
 
-    # 2. Split-KV paged GQA decode (s16/w4 for small batch, s4/w2 for large batch).
+    # Export Split-KV paged GQA decode with 16 splits and four warps for
+    # small batches, or four splits and two warps for large batches.
     split_const = {(i, j): 0 for i in range(5) for j in range(3)}
     split_const.update({(7, 2): 1, (8, 1): 1, (8, 2): 1})
+
     for num_splits, split_warps in ((4, 2), (16, 4)):
         merge_mod = _materialize(
             out_dir,
             f"decode_merge_s{num_splits}",
             _MERGE_TEMPLATE.format(num_splits=num_splits),
         )
+
         for nt_dtype, suffix in dtypes:
             ntl_dtype = "bfloat16" if suffix == "bf16" else "float16"
+
             for kv_heads in (2, 4):
                 split_mod = _materialize(
                     out_dir,
@@ -390,8 +397,10 @@ def emit(out_dir: Path, dtypes):
             )
             exported.append(merge_name)
 
-    # 3. Dense non-causal SigLIP vision attention (16 heads x 72 head_dim).
+    # Export dense non-causal SigLIP vision attention for 16 heads with
+    # `head_dim=72`.
     vision_fixed = {}
+
     for idx in (0, 1, 2, 4):
         vision_fixed[(idx, "sizes", 1)] = 16
         vision_fixed[(idx, "sizes", 3)] = 72

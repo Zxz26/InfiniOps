@@ -18,8 +18,11 @@ def materialize_recipe(out_dir: Path, module_name: str, source: str):
     module_path.write_text(textwrap.dedent(source).lstrip())
 
     spec = importlib.util.spec_from_file_location(module_name, module_path)
+
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"failed to load generated recipe module {module_name}")
+        raise RuntimeError(f"Failed to load generated recipe module `{module_name}`.")
+
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
     return module

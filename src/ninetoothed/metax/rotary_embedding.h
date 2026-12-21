@@ -13,10 +13,11 @@ class Operator<RotaryEmbedding, Device::Type::kMetax, 9>
     : public RotaryEmbedding {
  public:
   using RotaryEmbedding::RotaryEmbedding;
+
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=32); other shapes fall
-  // back to native.
+  // This kernel handles NeoX RoPE (`head_size` is 128 and the token count is at
+  // most 32). Other shapes fall back to the native implementation.
   static bool supports(const Tensor positions, Tensor query,
                        std::optional<Tensor> key, const Tensor cos_sin_cache,
                        const int64_t head_size, const bool is_neox,
@@ -40,8 +41,8 @@ class Operator<RotaryEmbedding, Device::Type::kMetax, 9>
     if (!parse_view(query, &tokens, &q_heads, &q_token_stride)) {
       return false;
     }
-    // Single-warp per head beats native for tokens <= 32 (Decode B=1..16 &
-    // I=32).
+    // Using one warp per head outperforms the native path for up to 32 tokens,
+    // including decode at `B=1..16` and `I=32`.
     if (tokens < 1 || tokens > 32 || tokens != dim(positions, 0) ||
         q_token_stride % 16 != 0) {
       return false;
@@ -57,7 +58,8 @@ class Operator<RotaryEmbedding, Device::Type::kMetax, 9>
           k_tokens != tokens || k_token_stride != q_token_stride) {
         return false;
       }
-      // Require K immediately after Q in packed token row for 1-kernel fusion.
+      // Require `K` immediately after `Q` in the packed token row so one kernel
+      // can rotate both.
       const auto* q_ptr = static_cast<const uint8_t*>(query.data());
       const auto* k_ptr = static_cast<const uint8_t*>(key->data());
       if (k_ptr != q_ptr + static_cast<std::ptrdiff_t>(q_heads * 128 * 2)) {

@@ -35,11 +35,13 @@ def _make_patch_tiles(patch_input, weight, out):
         patches.tile((BLOCK_K, BLOCK_N)).tile((-1, 1)).expand((result.shape[0], -1))
     )
     patch_tiles.dtype = patch_tiles.dtype.squeeze(1)
+
     return patch_tiles, weight_tiles, result
 
 
 def patch_layout_bias(patch_input, weight, bias, out_channels, out):
     patch_tiles, weight_tiles, result = _make_patch_tiles(patch_input, weight, out)
+
     return (
         patch_tiles,
         weight_tiles,
@@ -51,9 +53,11 @@ def patch_layout_bias(patch_input, weight, bias, out_channels, out):
 
 def patch_conv_bias(patch_tiles, weight_tiles, bias, out_channels, out):
     acc = ntl.zeros(out.shape, dtype=ntl.float32)
+
     for k_idx in range(weight_tiles.shape[0]):
         acc += ntl.dot(weight_tiles[k_idx], patch_tiles[k_idx])
-    # Clamp 1D bias offsets so arbitrary out_channels never read past bias.
+    # Clamp 1D bias offsets so arbitrary `out_channels` cannot read past the bias.
+
     safe_channel = ntl.minimum(bias.offsets(0), out_channels - 1)
     bias_vec = ntl.load(bias.source.data_ptr() + safe_channel).to(ntl.float32)
     out = acc + bias_vec[:, None]
@@ -65,14 +69,17 @@ def patch_layout_plain(patch_input, weight, out):
 
 def patch_conv_plain(patch_tiles, weight_tiles, out):
     acc = ntl.zeros(out.shape, dtype=ntl.float32)
+
     for k_idx in range(weight_tiles.shape[0]):
         acc += ntl.dot(weight_tiles[k_idx], patch_tiles[k_idx])
+
     out = acc
 
 
 def emit(out_dir, dtypes):
     """Export BF16/FP16 bias and plain 6D patch convolution kernels."""
     exported = []
+
     for nt_dtype, suffix in dtypes:
 
         def make_spec(ndim, dt=nt_dtype):

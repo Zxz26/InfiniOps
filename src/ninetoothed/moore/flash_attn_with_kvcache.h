@@ -43,8 +43,10 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
         "cache_seqlens");
   }
 
-  // Specialized for dense vision FA (16H x 72D) and paged decode (28Q/4KV,
-  // head_dim=128, page_size=256); other shapes fall back to native.
+  // This kernel handles dense vision attention with 16 heads of width 72 and
+  // paged decode (28 query heads, four KV heads, `head_dim=128`,
+  // `page_size=256` for decode). Other shapes fall back to the native
+  // implementation.
   static bool supports(const Config& config, const Tensor q, Tensor k_cache,
                        Tensor v_cache, const std::optional<Tensor> k,
                        const std::optional<Tensor> v,
@@ -78,8 +80,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
       return false;
     }
 
-    // Path 1: Split-KV paged LLM decode (arbitrary B >= 1, bound == 0 or >=
-    // 32).
+    // The first path accepts Split-KV paged LLM decode for `B >= 1` when `bound
+    // == 0` or `bound >= 32`.
     if (block_table && cache_seqlens) {
       const int64_t bound =
           static_cast<int64_t>(FlashAttnWithKvcacheConfig::BoundFrom(config));
@@ -103,8 +105,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
               std::abs(*softmax_scale - 1.0 / std::sqrt(128.0)) < 1e-8);
     }
 
-    // Path 2: SigLIP dense non-causal vision attention (B >= 1, S >= 256,
-    // 16x72).
+    // The second path accepts dense non-causal SigLIP vision attention for `B
+    // >= 1` and `S >= 256`, with 16 heads of width 72.
     if (block_table || cache_seqlens || causal) {
       return false;
     }
@@ -140,8 +142,9 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
           config_ptr_ ? static_cast<int64_t>(
                             FlashAttnWithKvcacheConfig::BoundFrom(*config_ptr_))
                       : 0;
-      // Small batches saturate 56 MPs with S=16; large batches (B > 4) use S=4
-      // (beats or ties S=16 through L=2048 with 4x smaller scratch).
+      // Small batches saturate the 56 MPs with 16 splits. For `B > 4`, four
+      // splits match or outperform 16 splits through `L=2048` and use one
+      // quarter of the scratch space.
       const bool use_s16 = (batch <= 4) && (bound == 0 || bound >= 512);
       const int64_t split_count = use_s16 ? 16 : 4;
       const int64_t programs = batch * 4 * split_count;

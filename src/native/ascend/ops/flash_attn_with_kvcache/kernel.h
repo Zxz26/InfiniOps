@@ -122,6 +122,7 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
   }
 
   using FlashAttnWithKvcache::operator();
+
   using FlashAttnWithKvcache::supports;
 
   template <typename Lengths>
@@ -298,8 +299,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
   }
 
   static Tensor AclPagedQueryView(const Tensor tensor) {
-    // The LM's unsqueeze gives the singleton sequence dimension stride 0.
-    // A packed one-token query is safe to describe with canonical BNSD strides.
+    // InfiniLM uses `unsqueeze` to give the singleton sequence dimension stride
+    // zero. A packed one-token query can use canonical BNSD strides.
     return Tensor{const_cast<void*>(tensor.data()),
                   {tensor.size(0), tensor.size(2), 1, tensor.size(3)},
                   tensor.dtype(),
@@ -308,7 +309,7 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
 
   static Tensor PagedCacheView(const Tensor tensor) {
     if (!tensor.IsContiguous()) return BnsdView(tensor);
-    // ACLNN represents a contiguous NHD page pool as [blocks, page, H].
+    // ACLNN represents a contiguous NHD page pool as `[blocks, page, H]`.
     return Tensor{
         const_cast<void*>(tensor.data()),
         {tensor.size(0), tensor.size(1), tensor.size(2) * tensor.size(3)},
@@ -845,14 +846,21 @@ class Operator<FlashAttnWithKvcache, Device::Type::kAscend>
   }
 
   bool vision_prompt_mha_{false};
+
   int64_t pfa_b_{0}, pfa_s_{0}, pfa_n_{0}, pfa_kvn_{0}, pfa_d_{0};
+
   mutable ascend::AclTensorCache pfa_q_cache_;
+
   mutable ascend::AclTensorCache pfa_k_cache_;
+
   mutable ascend::AclTensorCache pfa_v_cache_;
+
   mutable ascend::AclTensorCache pfa_o_cache_;
 
   bool paged_{false};
+
   bool use_acl_paged_attention_{false};
+
   mutable ascend::AclTensorCache query_cache_;
   mutable ascend::AclTensorCache out_cache_;
   mutable ascend::AclTensorCache block_table_cache_;

@@ -97,7 +97,8 @@ constexpr bool IsNineToothedDevice(Device::Type dev_type) {
 #endif
 }
 
-// Preserved for Ascend native FlashAttention dispatch checks.
+// Keep this implementation available for Ascend native FlashAttention dispatch
+// checks.
 inline bool PreferNineToothedAscend() {
 #if defined(WITH_NINETOOTHED) && defined(WITH_ASCEND)
   return !IsNineToothedDisabled();

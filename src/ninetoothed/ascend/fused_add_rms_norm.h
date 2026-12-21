@@ -18,6 +18,7 @@ class Operator<FusedAddRmsNorm, Device::Type::kAscend, 9>
     : public FusedAddRmsNorm {
  public:
   using FusedAddRmsNorm::FusedAddRmsNorm;
+
   using FusedAddRmsNorm::operator();
 
   static bool supports(const Tensor input, const Tensor residual,

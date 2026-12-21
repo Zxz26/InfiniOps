@@ -13,18 +13,19 @@ class Operator<RotaryEmbedding, Device::Type::kIluvatar, 9>
     : public RotaryEmbedding {
  public:
   using RotaryEmbedding::RotaryEmbedding;
+
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=32); other shapes fall
-  // back to native.
+  // This kernel handles NeoX RoPE (`head_size` is 128 and the token count is at
+  // most 32). Other shapes fall back to the native implementation.
   static bool supports(Tensor positions, Tensor query,
                        std::optional<Tensor> key, Tensor cache,
                        int64_t head_size, bool neox, int64_t offset = 0,
                        bool inverse = false) {
     using namespace iluvatar_nt;
     const int64_t tokens = count(positions);
-    // Wave64 single-warp fused Q+K beats native for decode and short prefill
-    // (<=32).
+    // A single Wave64 warp fuses `Q` and `K` and outperforms the native path
+    // for decode and short prefill of up to 32 tokens.
     if (!neox || inverse || offset != 0 || head_size != 128 ||
         positions.ndim() != 1 || tokens < 1 || tokens > 32 ||
         positions.dtype() != DataType::kInt64 ||
@@ -53,7 +54,7 @@ class Operator<RotaryEmbedding, Device::Type::kIluvatar, 9>
       return false;
     }
 
-    // Require adjacent Q and K in packed QKV so both rotate in one launch.
+    // Require adjacent `Q` and `K` in packed QKV so both rotate in one launch.
     const bool adjacent =
         static_cast<const char*>(key->data()) ==
             static_cast<const char*>(query.data()) + dim(query, 1) * 128 * 2 &&

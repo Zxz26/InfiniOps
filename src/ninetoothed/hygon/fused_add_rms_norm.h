@@ -12,10 +12,11 @@ class Operator<FusedAddRmsNorm, Device::Type::kHygon, 9>
     : public FusedAddRmsNorm {
  public:
   using FusedAddRmsNorm::FusedAddRmsNorm;
+
   using FusedAddRmsNorm::operator();
 
-  // Specialized for hidden width 3584 (div16); other shapes fall back to
-  // native.
+  // This kernel handles a hidden width of 3584 (16-element alignment). Other
+  // shapes fall back to the native implementation.
   static bool supports(Tensor input, Tensor residual,
                        const std::optional<Tensor> weight, float epsilon) {
     using namespace hygon_nt;

@@ -11,10 +11,11 @@ template <>
 class Operator<LayerNorm, Device::Type::kMetax, 9> : public LayerNorm {
  public:
   using LayerNorm::LayerNorm;
+
   using LayerNorm::operator();
 
-  // Specialized for div16 hidden widths in (2048, 4096]; other shapes fall back
-  // to native.
+  // This kernel handles a hidden width above 2048 and at most 4096 (a multiple
+  // of 16). Other shapes fall back to the native implementation.
   static bool supports(const Tensor input, const Tensor weight,
                        const std::optional<Tensor> bias, const float,
                        Tensor out) {

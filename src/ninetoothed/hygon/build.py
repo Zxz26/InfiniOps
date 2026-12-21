@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
@@ -79,6 +80,7 @@ def _toolchain_version() -> dict:
     dtk_root = os.environ.get("DTK_ROOT") or os.environ.get("ROCM_PATH") or "/opt/dtk"
     hipcc_path = Path(dtk_root) / "bin" / "hipcc"
     hipcc_ver = ""
+
     if hipcc_path.exists():
         try:
             hipcc_ver = subprocess.check_output(
@@ -86,7 +88,9 @@ def _toolchain_version() -> dict:
             ).strip()
         except OSError:
             hipcc_ver = "unknown"
+
     target = triton.runtime.driver.active.get_current_target()
+
     return {
         "ninetoothed": (
             getattr(nt, "__version__", None)
@@ -115,6 +119,7 @@ def _compute_fingerprint() -> str:
             Path(nt_ops.__file__),
         ]
     )
+
     for file_path in watched_files:
         digest.update(str(file_path.name).encode("utf-8"))
         digest.update(b"\0")
@@ -126,12 +131,13 @@ def _compute_fingerprint() -> str:
 def _write_if_changed(path: Path, content: str) -> None:
     if path.exists() and path.read_text(encoding="utf-8") == content:
         return
+
     path.write_text(content, encoding="utf-8")
 
 
 def main() -> None:
     if len(sys.argv) != 2:
-        raise SystemExit("usage: build.py <output_dir>")
+        raise SystemExit("Usage: `build.py <output_dir>`.")
 
     out_dir = Path(sys.argv[1]).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -152,6 +158,7 @@ def main() -> None:
             cached = json.loads(stamp_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             cached = {}
+
         if (
             cached.get("fingerprint") == fingerprint
             and cached.get("kernels")
@@ -161,6 +168,7 @@ def main() -> None:
                 f"[hygon-nt] cache hit ({fingerprint[:12]}), skipping codegen",
                 flush=True,
             )
+
             return
 
     shutil.copy2(Path(hygon_aot.__file__).with_suffix(".hpp"), runtime_header)
@@ -176,8 +184,8 @@ def main() -> None:
         f"void {name}(const View* views, uint64_t grid, void* stream);"
         for name in kernel_names
     )
-    # Deliberately free of <hip/hip_runtime_api.h> to prevent vector-type
-    # collisions with DTK's <cuda_runtime.h> in InfiniOps translation units.
+    # Exclude `<hip/hip_runtime_api.h>` to prevent type collisions with
+    # DTK's `<cuda_runtime.h>` in InfiniOps translation units.
     header_content = (
         "#pragma once\n\n"
         "#include <cstddef>\n"

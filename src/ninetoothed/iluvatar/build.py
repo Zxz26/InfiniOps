@@ -15,6 +15,7 @@ import torch
 import triton
 
 _HERE = Path(__file__).resolve().parent
+
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
@@ -41,8 +42,10 @@ def _compute_fingerprint(header_path: Path) -> str:
         corex / "include" / "cuda.h",
         corex / "lib64" / "libcuda.so",
     ]
+
     for path in files:
         digest.update(path.name.encode())
+
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
@@ -50,6 +53,7 @@ def _compute_fingerprint(header_path: Path) -> str:
     clang_version = subprocess.check_output(
         [str(corex / "bin" / "clang++"), "--version"], text=True
     )
+
     for value in (
         torch.__version__,
         triton.__version__,
@@ -66,6 +70,7 @@ def generate(output_dir: Path) -> None:
     fingerprint = _compute_fingerprint(header)
     stamp = output_dir / "sha256"
     artifacts = ("iluvatar_kernels.cpp", "iluvatar_kernels.hpp", "iluvatar_aot.hpp")
+
     if (
         stamp.exists()
         and stamp.read_text(encoding="utf-8") == fingerprint
@@ -74,18 +79,23 @@ def generate(output_dir: Path) -> None:
         return
 
     output_dir.mkdir(parents=True, exist_ok=True)
+
     with tempfile.TemporaryDirectory(dir=output_dir) as tmp_str:
         tmp = Path(tmp_str)
         kernel_names = []
+
         for module in (attention, convolution, elementwise, normalization, rotary):
             kernel_names.extend(module.emit(tmp, DTYPES))
 
         definitions = []
         declarations = []
+
         for name in kernel_names:
             inc = tmp / f"{name}.inc"
+
             if not inc.exists():
-                raise FileNotFoundError(f"missing generated kernel unit: {inc}")
+                raise FileNotFoundError(f"Missing generated kernel unit: `{inc}`.")
+
             definitions.append(inc.read_text(encoding="utf-8"))
             declarations.append(f"void {name}(const View*, uint64_t, void*);")
 

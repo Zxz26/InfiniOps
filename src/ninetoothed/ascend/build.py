@@ -24,7 +24,7 @@ from recipes import attention, elementwise, normalization
 
 
 def _kernel_specs():
-    # Rank 0 arguments use the host float32 scalar ABI.
+    # Rank 0 arguments use the host `float32` scalar ABI.
     for tag, dtype in (("bf16", ninetoothed.bfloat16), ("fp16", ninetoothed.float16)):
         if tag == "bf16":
             add_unit = elementwise.add_1d_unit_bf16
@@ -36,6 +36,7 @@ def _kernel_specs():
             add = elementwise.add_1d_fp16
             gelu = elementwise.gelu_none_fp16
             silu = elementwise.silu_and_mul_fp16
+
         cases = (
             ("add_1d_unit", elementwise.arrange_1d_binary_unit, add_unit, (1, 1, 1)),
             (
@@ -74,6 +75,7 @@ def _kernel_specs():
                 (2, 2),
             ),
         )
+
         for name, arrangement, application, ranks in cases:
             tensors = tuple(
                 Tensor(rank, dtype=dtype if rank else ninetoothed.float32)
@@ -87,21 +89,27 @@ def _split_top_level_blocks(preamble: str) -> list[str]:
     blocks: list[str] = []
     cur: list[str] = []
     depth = 0
+
     for line in preamble.splitlines():
         stripped = line.strip()
+
         if not cur and (not stripped or stripped.startswith("//")):
             continue
+
         cur.append(line)
-        # Track brace depth (naive but exact for NineToothed's generated helpers)
+        # Track brace depth in the generated NineToothed helpers.
+
         for ch in line:
             if ch == "{":
                 depth += 1
             elif ch == "}":
                 depth -= 1
+
         if depth == 0 and cur:
             if stripped.endswith(";") or stripped.endswith("}"):
                 blocks.append("\n".join(cur))
                 cur = []
+
     if cur:
         blocks.append("\n".join(cur))
     return blocks
@@ -118,14 +126,20 @@ def _merge_ascendc_sources(sources: list[str]) -> tuple[str, list[str]]:
 
     for src in sources:
         m = re.search(r'^extern "C" __global__ __aicore__', src, flags=re.M)
+
         if not m:
-            raise RuntimeError("Generated AscendC source missing __global__ kernel")
+            raise RuntimeError(
+                "The generated AscendC source is missing a `__global__` kernel."
+            )
+
         preamble = src[: m.start()]
         body = src[m.start() :]
 
         non_inc_lines: list[str] = []
+
         for line in preamble.splitlines():
             s = line.strip()
+
             if s.startswith("#include"):
                 if s not in seen_includes:
                     seen_includes.add(s)
@@ -137,20 +151,23 @@ def _merge_ascendc_sources(sources: list[str]) -> tuple[str, list[str]]:
 
         for blk in _split_top_level_blocks("\n".join(non_inc_lines)):
             key = blk.strip()
+
             if key and key not in seen_helpers:
                 seen_helpers.add(key)
                 helper_blocks.append(blk)
 
         kernel_sections.append(body)
 
-        # Extract extern "C" int launch_*(...) prototype
+        # Extract the C-linkage prototype for `launch_*`.
         lm = re.search(
             r'extern "C"\s+int\s+(launch_[A-Za-z0-9_]+\s*\([^)]*\))', body, flags=re.S
         )
+
         if not lm:
             raise RuntimeError(
-                "Generated AscendC source missing extern C launch function"
+                'The generated AscendC source is missing an `extern "C"` launch function.'
             )
+
         sig = " ".join(lm.group(1).split())
         launch_decls.append(f'extern "C" int {sig};')
 
@@ -166,6 +183,7 @@ def _merge_ascendc_sources(sources: list[str]) -> tuple[str, list[str]]:
             *kernel_sections,
         ]
     )
+
     return merged + "\n", launch_decls
 
 
@@ -191,14 +209,18 @@ def _compile_ascendc_object(
         str(obj_path),
     ]
     cmd += [f"-I{d}" for d in _ccec_include_dirs(home)]
+
     for d in _cxx_system_include_dirs():
         cmd += ["-isystem", d]
 
     result = subprocess.run(cmd, capture_output=True, text=True)
+
     if result.returncode != 0:
         sys.stderr.write(result.stdout)
         sys.stderr.write(result.stderr)
-        raise RuntimeError(f"ccec failed with exit code {result.returncode}")
+        raise RuntimeError(
+            f"The `ccec` compiler failed with exit code {result.returncode}."
+        )
 
 
 def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
@@ -207,6 +229,7 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     sources: list[str] = []
+
     for name, arr, app, tensors in _kernel_specs():
         req = CompileRequest(
             arrangement=arr,
@@ -218,15 +241,18 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
         )
         comp = DEFAULT_COMPILER.compile(req)
         src = next(iter(comp.artifact.sources.values()))
+
         if "nt_vpipe" not in src:
             raise RuntimeError(
                 f"NineToothed AscendC kernel `{app.__name__}` failed to vectorize!"
             )
+
         sources.append(src)
 
     merged_src, launch_decls = _merge_ascendc_sources(sources)
     template = pathlib.Path(__file__).with_name("recipes") / "rotary.ascendc.in"
     source = template.read_text()
+
     for tag, element, round_mode in (
         ("bf16", "bfloat16_t", "CAST_RINT"),
         ("fp16", "half", "CAST_NONE"),
@@ -262,8 +288,10 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
 
     compiler = pathlib.Path(find_ccec()).resolve()
     version = subprocess.check_output([str(compiler), "--version"], text=True)
+
     with compiler.open("rb") as handle:
         compiler_digest = hashlib.file_digest(handle, "sha256").hexdigest()
+
     cache_key = "\n".join((arch, str(compiler), compiler_digest, version, merged_src))
     digest = hashlib.sha256(cache_key.encode()).hexdigest()
     need_compile = not (
@@ -295,6 +323,7 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
             ]
         )
     )
+
     return [str(obj_path)]
 
 

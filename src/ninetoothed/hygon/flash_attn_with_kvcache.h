@@ -55,8 +55,9 @@ class Operator<FlashAttnWithKvcache, Device::Type::kHygon, 9>
         "cache_seqlens");
   }
 
-  // Specialized for paged causal decode (28Q/4KV, head_dim=128, page_size=256);
-  // other shapes fall back to native.
+  // This kernel handles paged causal decode (28 query heads, four KV heads,
+  // `head_dim=128`, `page_size=256`). Other shapes fall back to the native
+  // implementation.
   static bool supports(const Config& config, const Tensor q, Tensor k_cache,
                        Tensor v_cache, const std::optional<Tensor> k,
                        const std::optional<Tensor> v,
@@ -82,7 +83,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kHygon, 9>
       return false;
     }
 
-    // Strictly paged causal decode so dense vision FA falls through to slot 16.
+    // Restrict this kernel to paged causal decode so dense vision attention
+    // reaches slot 16.
     if (!block_table || !cache_seqlens || !causal || k || v || rotary_cos ||
         rotary_sin || cache_batch_idx || cache_leftpad || alibi_slopes ||
         softcap != 0.0 || num_splits != 0 || return_softmax_lse ||
@@ -140,7 +142,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kHygon, 9>
     const int64_t programs = batch * 4 * split_count;
     const int64_t q_pitch = q.stride(0);
 
-    // 7 Q heads/KV group * (128 partial + 1 lse) floats per split program.
+    // Each split program stores 128 partial values and one log-sum-exp value
+    // per query head, with seven query heads per KV group.
     const std::size_t needed_floats =
         static_cast<std::size_t>(programs) * 7 * 129;
     float* partial = paged_decode_scratch(stream_, needed_floats);

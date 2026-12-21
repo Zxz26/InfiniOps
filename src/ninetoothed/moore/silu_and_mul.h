@@ -9,6 +9,7 @@ template <>
 class Operator<SiluAndMul, Device::Type::kMoore, 9> : public SiluAndMul {
  public:
   using SiluAndMul::SiluAndMul;
+
   using SiluAndMul::operator();
 
   static bool supports(const Tensor input, Tensor out) {

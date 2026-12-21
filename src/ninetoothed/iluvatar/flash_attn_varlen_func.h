@@ -15,10 +15,12 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kIluvatar, 9>
     : public FlashAttnVarlenFunc {
  public:
   using FlashAttnVarlenFunc::FlashAttnVarlenFunc;
+
   using FlashAttnVarlenFunc::operator();
 
-  // Specialized for paged causal prefill (14Q/2KV or 28Q/4KV, head_dim=128,
-  // page_size=256); other shapes fall back to native.
+  // This kernel handles paged causal prefill (14 query heads and two KV heads
+  // or 28 query heads and four KV heads, `head_dim=128`, `page_size=256`).
+  // Other shapes fall back to the native implementation.
   static bool supports(
       const Tensor q, const Tensor k, const Tensor v, const Tensor cu_seqlens_q,
       const Tensor cu_seqlens_k, const std::optional<Tensor> alibi_slopes,

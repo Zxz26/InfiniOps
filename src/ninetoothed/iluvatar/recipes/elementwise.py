@@ -37,6 +37,7 @@ def emit(out_dir, dtypes):
         (0, "strides", 0): 16,
         (2, "strides", 0): 16,
     }
+
     for nt_dtype, suffix in dtypes:
         add_name = f"nt_iluvatar_bias_aligned_{suffix}"
         add_specs = [nt.Tensor(2, dtype=nt_dtype, other=0) for _ in range(3)]

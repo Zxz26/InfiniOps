@@ -16,6 +16,7 @@ template <>
 class Operator<RmsNorm, Device::Type::kAscend, 9> : public RmsNorm {
  public:
   using RmsNorm::RmsNorm;
+
   using RmsNorm::operator();
 
   static bool supports(const Tensor input, const Tensor weight, float,

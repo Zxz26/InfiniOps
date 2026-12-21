@@ -13,6 +13,7 @@ template <>
 class Operator<Convolution, Device::Type::kIluvatar, 9> : public Convolution {
  public:
   using Convolution::Convolution;
+
   using Convolution::operator();
 
   static bool supports(Tensor x, Tensor w, std::optional<Tensor> bias,

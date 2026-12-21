@@ -124,6 +124,7 @@ def _materialize_recipe(out_dir: Path, name: str, source: str):
     spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
     return module
 
 
@@ -142,6 +143,7 @@ def emit(out_dir, dtypes):
             f"decode_merge_s{num_splits}",
             _MERGE_TEMPLATE.format(num_splits=num_splits),
         )
+
         for nt_dtype, suffix in dtypes:
             ntl_dtype = "bfloat16" if suffix == "bf16" else "float16"
             split_mod = _materialize_recipe(

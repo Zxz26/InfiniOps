@@ -13,10 +13,11 @@ class Operator<RotaryEmbedding, Device::Type::kMoore, 9>
     : public RotaryEmbedding {
  public:
   using RotaryEmbedding::RotaryEmbedding;
+
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=32); other shapes fall
-  // back to native.
+  // This kernel handles NeoX RoPE (`head_size` is 128 and the token count is at
+  // most 32). Other shapes fall back to the native implementation.
   static bool supports(const Tensor positions, Tensor query,
                        std::optional<Tensor> key, const Tensor cos_sin_cache,
                        const int64_t head_size, const bool is_neox,
@@ -55,8 +56,8 @@ class Operator<RotaryEmbedding, Device::Type::kMoore, 9>
       return false;
     }
 
-    // Require Q and K to be adjacent in a packed QKV buffer so both rotate in
-    // one single launch without overlap across tokens.
+    // Require adjacent `Q` and `K` in the packed QKV buffer so one launch
+    // rotates both without overlap across tokens.
     const int64_t q_heads = dim(query, 1);
     const int64_t total_heads = q_heads + dim(*key, 1);
     const bool adjacent =

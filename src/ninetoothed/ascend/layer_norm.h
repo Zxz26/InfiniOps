@@ -17,6 +17,7 @@ template <>
 class Operator<LayerNorm, Device::Type::kAscend, 9> : public LayerNorm {
  public:
   using LayerNorm::LayerNorm;
+
   using LayerNorm::operator();
 
   static bool supports(const Tensor input, const Tensor weight,

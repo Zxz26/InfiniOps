@@ -14,10 +14,12 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 9>
     : public FlashAttnVarlenFunc {
  public:
   using FlashAttnVarlenFunc::FlashAttnVarlenFunc;
+
   using FlashAttnVarlenFunc::operator();
 
-  // Specialized for paged causal prefill (28Q/4KV, head_dim=128,
-  // page_size=256); other shapes fall back to native.
+  // This kernel handles paged causal prefill (28 query heads, four KV heads,
+  // `head_dim=128`, `page_size=256`). Other shapes fall back to the native
+  // implementation.
   static bool supports(
       const Tensor q, const Tensor k, const Tensor v, const Tensor cu_seqlens_q,
       const Tensor cu_seqlens_k, const std::optional<Tensor> alibi_slopes,
@@ -75,7 +77,7 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 9>
     const int64_t total = dim(q, 0);
     const int64_t batch = dim(*block_table, 0);
     const int64_t pitch = dim(*block_table, 1);
-    // KV tile width is 32 tokens, giving 256 / 32 = 8 tiles per physical page.
+    // A 256-token physical page holds eight KV tiles of 32 tokens each.
     const int64_t max_tiles = pitch * 8;
     const int64_t q_pitch = q.stride(0);
 

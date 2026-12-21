@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
@@ -38,6 +39,7 @@ def _toolchain_version() -> dict:
     )
     mcc_path = Path(musa_root) / "bin" / "mcc"
     mcc_ver = ""
+
     if mcc_path.exists():
         try:
             mcc_ver = subprocess.check_output(
@@ -45,7 +47,9 @@ def _toolchain_version() -> dict:
             ).strip()
         except OSError:
             mcc_ver = "unknown"
+
     target = triton.runtime.driver.active.get_current_target()
+
     return {
         "ninetoothed": (
             getattr(nt, "__version__", None)
@@ -69,6 +73,7 @@ def _compute_fingerprint(toolchain: dict) -> str:
         Path(nt_triton.__file__),
         Path(nt_ssa.__file__),
     ]
+
     for path in watched:
         digest.update(path.name.encode("utf-8"))
         digest.update(b"\0")
@@ -92,27 +97,34 @@ def generate(output_dir: Path) -> None:
             cached = json.loads(stamp_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             cached = {}
+
         if cached.get("fingerprint") == fingerprint and cached.get("kernels"):
             print(
                 f"[moore-nt] cache hit ({fingerprint[:12]}), skipping codegen",
                 flush=True,
             )
+
             return
 
     with tempfile.TemporaryDirectory(dir=output_dir) as tmp_str:
         tmp = Path(tmp_str)
         kernel_names = []
+
         for module in (convolution, attention, elementwise, rotary):
             kernel_names.extend(module.emit(tmp, DTYPES))
+
         if not kernel_names:
-            raise RuntimeError("Moore NineToothed codegen produced zero kernels")
+            raise RuntimeError("Moore NineToothed codegen produced zero kernels.")
 
         declarations = []
         definitions = []
+
         for name in kernel_names:
             inc = tmp / f"{name}.inc"
+
             if not inc.exists():
-                raise FileNotFoundError(f"missing generated kernel unit: {inc}")
+                raise FileNotFoundError(f"Missing generated kernel unit: `{inc}`.")
+
             declarations.append(
                 f"void {name}(const View* views, uint64_t grid, void* stream);"
             )

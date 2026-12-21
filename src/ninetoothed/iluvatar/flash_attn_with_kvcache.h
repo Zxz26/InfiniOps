@@ -57,8 +57,10 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
         "cache_seqlens");
   }
 
-  // Specialized for dense vision FA (16H x 72D) and paged decode (14Q/2KV or
-  // 28Q/4KV, head_dim=128, page_size=256); other shapes fall back to native.
+  // This kernel handles dense vision attention with 16 heads of width 72 and
+  // paged decode (14 query heads and two KV heads or 28 query heads and four KV
+  // heads for decode, `head_dim=128`, `page_size=256`). Other shapes fall back
+  // to the native implementation.
   static bool supports(const Config& config, const Tensor q, Tensor k_cache,
                        Tensor v_cache, const std::optional<Tensor> k,
                        const std::optional<Tensor> v,
@@ -84,8 +86,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
       return false;
     }
 
-    // 1. Paged causal GQA decode (TP=2 14Q/2KV and TP=1 28Q/4KV, arbitrary
-    // B>=1).
+    // Accept paged causal GQA decode at TP=2 with 14 query heads and two KV
+    // heads or TP=1 with 28 query heads and four KV heads, for any `B >= 1`.
     if (block_table && cache_seqlens) {
       const auto bound = FlashAttnWithKvcacheConfig::BoundFrom(config);
       const int64_t kv_heads = dim(k_cache, 2);
@@ -96,7 +98,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
         return false;
       }
       const int64_t q_dense_stride = q_heads * 128;
-      // Accept unbound eager decode (bound == 0) or explicit bound >= 32.
+      // Accept unbound eager decode when `bound == 0` or an explicit `bound >=
+      // 32`.
       return q.size(0) >= 1 && q.size(1) == 1 && q.size(3) == 128 &&
              k_cache.size(1) == 256 && k_cache.size(3) == 128 &&
              k_cache.shape() == v_cache.shape() && q.stride(3) == 1 &&
@@ -115,7 +118,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
               std::abs(*softmax_scale - 1.0 / std::sqrt(128.0)) < 1e-8);
     }
 
-    // 2. Dense non-causal SigLIP vision attention (16 heads x 72 head_dim).
+    // Accept dense non-causal SigLIP vision attention with 16 heads and
+    // `head_dim=72`.
     return !causal && !k && !v && !rotary_cos && !rotary_sin &&
            !cache_seqlens && !cache_batch_idx && !cache_leftpad &&
            !block_table && !alibi_slopes &&
@@ -156,8 +160,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
       const int64_t b = dim(q, 0);
       const int64_t q_heads = dim(q, 2);
       const int64_t kv_heads = dim(k_cache, 2);
-      // Small batches saturate BI-V150's 16 CUs with 16 splits; B > 4 prefers 4
-      // splits.
+      // Small batches saturate the 16 BI-V150 CUs with 16 splits. For `B > 4`,
+      // use four splits.
       const int64_t splits = (b <= 4) ? 16 : 4;
       const int64_t programs = b * kv_heads * splits;
       const int64_t pitch = dim(*block_table, 1);

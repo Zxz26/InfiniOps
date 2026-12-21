@@ -38,10 +38,11 @@ class Operator<RotaryEmbedding, Device::Type::kAscend, 9>
     : public RotaryEmbedding {
  public:
   using RotaryEmbedding::RotaryEmbedding;
+
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=512); other shapes fall
-  // back to native.
+  // This kernel handles NeoX RoPE (`head_size` is 128 and the token count is at
+  // most 512). Other shapes fall back to the native implementation.
   static bool supports(const Tensor positions, const Tensor query,
                        const std::optional<Tensor> key,
                        const Tensor cos_sin_cache, const int64_t head_size,

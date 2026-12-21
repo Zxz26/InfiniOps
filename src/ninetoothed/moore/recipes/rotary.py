@@ -21,6 +21,7 @@ def rope_layout(
     def tile_head(tensor):
         tiled = tensor.tile((1, 1, 64))
         tiled.dtype = tiled.dtype.squeeze((0, 1))
+
         return tiled
 
     return (

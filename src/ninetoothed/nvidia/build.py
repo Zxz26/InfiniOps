@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
@@ -33,6 +34,7 @@ def _toolchain_version():
     )
     nvcc_path = Path(cuda_root) / "bin" / "nvcc"
     nvcc_ver = ""
+
     if nvcc_path.exists():
         try:
             nvcc_ver = subprocess.check_output(
@@ -40,8 +42,10 @@ def _toolchain_version():
             ).strip()
         except OSError:
             nvcc_ver = "unknown"
+
     target = triton.runtime.driver.active.get_current_target()
     nt_version = getattr(nt, "__version__", None)
+
     if not nt_version:
         try:
             nt_version = importlib.metadata.version("ninetoothed")
@@ -67,6 +71,7 @@ def _source_fingerprint():
         Path(nt_ssa.__file__).resolve(),
         *sorted((HERE / "recipes").glob("*.py")),
     ]
+
     for path in watched:
         hasher.update(path.name.encode("utf-8"))
         hasher.update(b"\0")
@@ -78,12 +83,13 @@ def _source_fingerprint():
 def _write_if_changed(path, content):
     if path.exists() and path.read_text(encoding="utf-8") == content:
         return
+
     path.write_text(content, encoding="utf-8")
 
 
 def main():
     if len(sys.argv) != 2:
-        raise SystemExit("usage: build.py <output_dir>")
+        raise SystemExit("Usage: `build.py <output_dir>`.")
 
     out_dir = Path(sys.argv[1]).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -104,7 +110,9 @@ def main():
             cached = json.loads(stamp_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             cached = {}
+
         names = cached.get("kernels", [])
+
         if (
             cached.get("fingerprint") == fingerprint
             and names
@@ -114,6 +122,7 @@ def main():
                 f"[nvidia-nt] cache hit ({fingerprint[:12]}), skipping codegen",
                 flush=True,
             )
+
             return
 
     shutil.copy2(
@@ -121,6 +130,7 @@ def main():
     )
 
     kernel_names = []
+
     for module in (convolution, elementwise):
         kernel_names.extend(module.emit(out_dir, DTYPES))
 

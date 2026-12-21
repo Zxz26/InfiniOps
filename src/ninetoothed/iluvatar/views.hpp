@@ -18,7 +18,9 @@ using Kernel = void (*)(const View*, uint64_t, void*);
 
 struct Arg {
   const void* data;
+
   std::array<int64_t, 6> sizes{};
+
   std::array<int64_t, 6> strides{};
 };
 
@@ -68,8 +70,9 @@ inline void run(Kernel bf16, Kernel fp16, const Tensor& ref, uint64_t grid,
                                                      stream);
 }
 
-// Persistent per-(CUcontext, stream) float workspace that grows on demand so
-// Split-KV decode avoids per-step cudaMalloc/cudaFree for any batch size.
+// Grow a persistent float workspace on demand for each `(CUcontext, stream)`
+// pair. Split-KV decode then avoids per-step `cudaMalloc` and `cudaFree` for
+// any batch size.
 inline float* acquire_scratch(void* stream, size_t floats_needed) {
   CUcontext context = nullptr;
   check(cuCtxGetCurrent(&context), "cuCtxGetCurrent");
@@ -80,7 +83,9 @@ inline float* acquire_scratch(void* stream, size_t floats_needed) {
 
   struct Buffer {
     float* ptr{};
+
     size_t capacity_floats{};
+
     CUcontext ctx{};
 
     ~Buffer() {

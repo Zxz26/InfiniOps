@@ -16,6 +16,7 @@ template <>
 class Operator<Add, Device::Type::kAscend, 9> : public Add {
  public:
   using Add::Add;
+
   using Add::operator();
 
   static bool supports(const Tensor input, const Tensor other,

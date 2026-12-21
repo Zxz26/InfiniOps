@@ -17,6 +17,7 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore>
     : public FlashAttnVarlenFunc {
  public:
   using FlashAttnVarlenFunc::FlashAttnVarlenFunc;
+
   using FlashAttnVarlenFunc::operator();
 
   void operator()(const Tensor q, const Tensor k, const Tensor v,

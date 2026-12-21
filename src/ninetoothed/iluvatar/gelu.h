@@ -11,6 +11,7 @@ template <>
 class Operator<Gelu, Device::Type::kIluvatar, 9> : public Gelu {
  public:
   using Gelu::Gelu;
+
   using Gelu::operator();
 
   static bool supports(Tensor x, const std::string mode, Tensor out) {

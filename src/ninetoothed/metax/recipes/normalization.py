@@ -70,6 +70,7 @@ def _materialize_recipe(out_dir: Path, name: str, source: str):
     spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
     return module
 
 

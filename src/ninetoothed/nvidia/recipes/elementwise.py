@@ -64,6 +64,7 @@ def silu_and_mul_app(src, half_width, out):
 def emit(out_dir, dtypes):
     """Export BF16/FP16 Broadcast Add, Residual Add, Gelu, and SiluAndMul kernels."""
     exported = []
+
     for nt_dtype, suffix in dtypes:
 
         def vec1(dtype=nt_dtype):

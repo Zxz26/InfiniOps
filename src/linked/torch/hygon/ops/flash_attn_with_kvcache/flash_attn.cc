@@ -55,9 +55,9 @@ std::vector<at::Tensor> FlashAttnKvcache::Call(
   at::Tensor v_cache_work = v_cache;
   std::optional<at::Tensor> block_table_work = block_table;
 
-  // Hygon flash_attn_2_cuda gfx936 splitkv kernels index block_table in
-  // 64-token pages; expose larger contiguous blocks as zero-copy 64-token
-  // pages to match flash_attn_varlen_func.
+  // On Hygon `gfx936`, the `flash_attn_2_cuda` Split-KV kernels index
+  // `block_table` in 64-token pages. Expose larger contiguous blocks as
+  // zero-copy 64-token pages to match `flash_attn_varlen_func`.
   if (block_table_work.has_value() && k_cache.dim() == 4 &&
       v_cache.dim() == 4 && k_cache.size(1) != kPageSize) {
     const int64_t num_blocks = k_cache.size(0);

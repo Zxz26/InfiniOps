@@ -5,6 +5,7 @@ from ninetoothed import language as ntl
 
 def arrange_rms_norm(x, w, eps, y):
     block_size = 8192
+
     return (
         x.tile((1, block_size)),
         w.tile((block_size,)).expand((1, block_size)),
@@ -15,6 +16,7 @@ def arrange_rms_norm(x, w, eps, y):
 
 def arrange_fused_add_rms_norm(x, r, w, eps, out_r, out_x):
     block_size = 8192
+
     return (
         x.tile((1, block_size)),
         r.tile((1, block_size)),
@@ -27,6 +29,7 @@ def arrange_fused_add_rms_norm(x, r, w, eps, out_r, out_x):
 
 def arrange_layer_norm(x, w, b, eps, y):
     block_size = 8192
+
     return (
         x.tile((1, block_size)),
         w.tile((block_size,)).expand((1, block_size)),
@@ -38,6 +41,7 @@ def arrange_layer_norm(x, w, b, eps, y):
 
 def arrange_softmax(x, y):
     block_size = 8192
+
     return x.tile((1, block_size)), y.tile((1, block_size))
 
 

@@ -12,10 +12,11 @@ class Operator<FusedAddRmsNorm, Device::Type::kMetax, 9>
     : public FusedAddRmsNorm {
  public:
   using FusedAddRmsNorm::FusedAddRmsNorm;
+
   using FusedAddRmsNorm::operator();
 
-  // Specialized for div16 hidden widths <=4096; other shapes fall back to
-  // native.
+  // This kernel handles a hidden width of at most 4096 (a multiple of 16).
+  // Other shapes fall back to the native implementation.
   static bool supports(Tensor input, Tensor residual,
                        const std::optional<Tensor> weight, const float) {
     using namespace metax_nt;

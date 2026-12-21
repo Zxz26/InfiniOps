@@ -32,6 +32,7 @@ def layer_norm_app(x, weight, bias, width, eps, out):
 def emit(out_dir, dtypes):
     """Export BF16/FP16 LayerNorm kernels (num_warps=8)."""
     exported = []
+
     for nt_dtype, suffix in dtypes:
         name = f"nt_iluvatar_layer_{suffix}"
         specs = [

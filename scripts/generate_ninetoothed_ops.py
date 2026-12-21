@@ -82,6 +82,7 @@ def _parse_args():
 
 def main():
     args = _parse_args()
+
     if args.device == "ascend":
         asc_gen = _PROJECT_DIR / "src" / "ninetoothed" / "ascend" / "build.py"
         sys.path.insert(0, str(asc_gen.parent))
@@ -91,7 +92,9 @@ def main():
         sys.modules[spec.name] = mod
         spec.loader.exec_module(mod)
         mod.generate(pathlib.Path(args.output_dir), arch=args.arch)
+
         return
+
     generate(args.ops, output_dir=args.output_dir)
 
 

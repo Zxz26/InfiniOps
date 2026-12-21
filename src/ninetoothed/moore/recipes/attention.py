@@ -371,6 +371,7 @@ def emit(out_dir, dtypes):
             f"decode_merge_s{num_splits}",
             _DECODE_MERGE_TEMPLATE.format(num_splits=num_splits),
         )
+
         for nt_dtype, suffix in dtypes:
             ntl_dtype = "bfloat16" if suffix == "bf16" else "float16"
             split_mod = materialize_recipe(
@@ -439,6 +440,7 @@ def emit(out_dir, dtypes):
 
     batch_sym = nt.Tensor(1).shape[0]
     seq_sym = nt.Tensor(1).shape[0]
+
     for nt_dtype, suffix in dtypes:
         ntl_dtype = "bfloat16" if suffix == "bf16" else "float16"
         vision_mod = materialize_recipe(

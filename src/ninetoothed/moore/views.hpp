@@ -19,7 +19,9 @@ using KernelFn = void (*)(const ::ninetoothed::moore::View*, uint64_t, void*);
 
 struct Arg {
   const void* data = nullptr;
+
   std::array<int64_t, 6> sizes{};
+
   std::array<int64_t, 6> strides{};
 };
 
@@ -88,8 +90,9 @@ inline void launch_by_dtype(KernelFn bf16_kernel, KernelFn fp16_kernel,
   }
 }
 
-// Persistent per-(MUcontext, stream) float workspace that grows on demand so
-// Split-KV decode avoids per-step musaMalloc/musaFree for any batch size.
+// Grow a persistent float workspace on demand for each `(MUcontext, stream)`
+// pair. Split-KV decode then avoids per-step `musaMalloc` and `musaFree` for
+// any batch size.
 inline float* acquire_scratch(void* stream, std::size_t floats_needed) {
   using namespace ::ninetoothed::moore;
 
@@ -102,7 +105,9 @@ inline float* acquire_scratch(void* stream, std::size_t floats_needed) {
 
   struct Buffer {
     float* ptr = nullptr;
+
     std::size_t capacity_floats = 0;
+
     MUcontext ctx = nullptr;
 
     ~Buffer() {

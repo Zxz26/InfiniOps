@@ -10,6 +10,7 @@ def rope_layout(a, b, cache, pos, heads, out1, out2):
     def tiled(t):
         z = t.tile((1, 1, 64))
         z.dtype = z.dtype.squeeze((0, 1))
+
         return z
 
     return tiled(a), tiled(b), tiled(cache), tiled(pos), heads, tiled(out1), tiled(out2)
@@ -30,6 +31,7 @@ def rope_app(a, b, cache, pos, heads, out1, out2):
 def emit(out_dir, dtypes):
     """Export BF16/FP16 3D NeoX RoPE kernels (num_warps=1 matches Wave64 BLOCK=64)."""
     exported = []
+
     for nt_dtype, suffix in dtypes:
         tokens = nt.Tensor(1).shape[0]
         heads = nt.Tensor(1).shape[0]

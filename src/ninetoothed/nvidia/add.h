@@ -9,6 +9,7 @@ template <>
 class Operator<Add, Device::Type::kNvidia, 9> : public Add {
  public:
   using Add::Add;
+
   using Add::operator();
 
   static bool supports(Tensor x, Tensor y, double alpha, Tensor out) {

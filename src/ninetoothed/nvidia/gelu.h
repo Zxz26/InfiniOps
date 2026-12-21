@@ -11,6 +11,7 @@ template <>
 class Operator<Gelu, Device::Type::kNvidia, 9> : public Gelu {
  public:
   using Gelu::Gelu;
+
   using Gelu::operator();
 
   static bool supports(const Tensor input, const std::string approximate,

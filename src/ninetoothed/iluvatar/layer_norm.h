@@ -11,10 +11,11 @@ template <>
 class Operator<LayerNorm, Device::Type::kIluvatar, 9> : public LayerNorm {
  public:
   using LayerNorm::LayerNorm;
+
   using LayerNorm::operator();
 
-  // Specialized for hidden width 3584 (32<=rows<=192); other shapes fall back
-  // to native.
+  // This kernel handles a hidden width of 3584 (32 to 192 rows). Other shapes
+  // fall back to the native implementation.
   static bool supports(Tensor x, Tensor weight,
                        const std::optional<Tensor> bias, float /*eps*/,
                        Tensor out) {

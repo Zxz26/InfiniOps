@@ -17,9 +17,13 @@ using KernelFn = void (*)(const ::ninetoothed::hygon::View*, uint64_t, void*);
 
 struct Arg {
   static constexpr std::size_t kMaxRank = 6;
+
   const void* data = nullptr;
+
   std::size_t ndim = 0;
+
   std::array<int64_t, kMaxRank> sizes{};
+
   std::array<int64_t, kMaxRank> strides{};
 
   Arg(const void* ptr, std::initializer_list<int64_t> s = {},

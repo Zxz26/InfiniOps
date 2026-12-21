@@ -11,6 +11,7 @@ import ninetoothed as nt
 from ninetoothed.backends.materializers import metax_aot
 
 HERE = Path(__file__).resolve().parent
+
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
@@ -33,6 +34,7 @@ def _source_fingerprint():
         Path(metax_aot.__file__).resolve().with_suffix(".hpp"),
         *sorted((HERE / "recipes").glob("*.py")),
     ]
+
     for path in watched:
         hasher.update(path.name.encode("utf-8"))
         hasher.update(path.read_bytes())
@@ -44,6 +46,7 @@ def _source_fingerprint():
         "target": str(target),
     }
     hasher.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
+
     return hasher.hexdigest()
 
 
@@ -114,15 +117,18 @@ def _emit_wrapper_files(out_dir: Path, kernel_names: list[str]):
 
 def main(argv):
     if len(argv) != 2:
-        raise SystemExit(f"usage: {argv[0]} <output-dir>")
+        raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
+
     out_dir = Path(argv[1]).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     stamp_path = out_dir / ".metax_nt_stamp.json"
     fingerprint = _source_fingerprint()
+
     if stamp_path.exists():
         cached = json.loads(stamp_path.read_text(encoding="utf-8"))
         names = cached.get("kernels", [])
+
         if (
             cached.get("fingerprint") == fingerprint
             and names
@@ -134,6 +140,7 @@ def main(argv):
             return
 
     kernel_names = []
+
     for mod in (convolution, attention, elementwise, normalization, rotary):
         kernel_names.extend(mod.emit(out_dir, DTYPES))
 

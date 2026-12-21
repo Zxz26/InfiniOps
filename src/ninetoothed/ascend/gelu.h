@@ -17,13 +17,13 @@ template <>
 class Operator<Gelu, Device::Type::kAscend, 9> : public Gelu {
  public:
   using Gelu::Gelu;
+
   using Gelu::operator();
 
   static bool supports(const Tensor input, const std::string approximate,
                        const Tensor out) {
-    // Dispatch slot-9 for approximate=="none" (1.46x faster than ACLNN GeluV2);
-    // approximate=="tanh" falls back cleanly to ACLNN's hardware tanh
-    // polynomial.
+    // Use slot 9 for `approximate == "none"`, which is 1.46 times faster than
+    // ACLNN `GeluV2`. The `"tanh"` mode uses ACLNN's hardware polynomial.
     const auto dt = input.dtype();
     return (dt == DataType::kBFloat16 || dt == DataType::kFloat16) &&
            out.dtype() == dt && input.shape() == out.shape() &&

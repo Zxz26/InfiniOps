@@ -5,11 +5,13 @@ from ninetoothed import language as ntl
 
 def arrange_1d_binary_unit(x, other, y):
     block_size = 4096
+
     return x.tile((block_size,)), other.tile((block_size,)), y.tile((block_size,))
 
 
 def arrange_2d_bias_add_unit(x, b, y):
     block_size = 4096
+
     return (
         x.tile((1, block_size)),
         b.tile((block_size,)).expand((1, block_size)),
@@ -19,6 +21,7 @@ def arrange_2d_bias_add_unit(x, b, y):
 
 def arrange_1d_binary(x, other, alpha, y):
     block_size = 4096
+
     return (
         x.tile((block_size,)),
         other.tile((block_size,)),
@@ -29,6 +32,7 @@ def arrange_1d_binary(x, other, alpha, y):
 
 def arrange_2d_bias_add(x, b, alpha, y):
     block_size = 4096
+
     return (
         x.tile((1, block_size)),
         b.tile((block_size,)).expand((1, block_size)),
@@ -39,11 +43,13 @@ def arrange_2d_bias_add(x, b, alpha, y):
 
 def arrange_1d_unary(x, y):
     block_size = 4096
+
     return x.tile((block_size,)), y.tile((block_size,))
 
 
 def arrange_silu_and_mul(gate, up, out):
     block_size = 4096
+
     return (
         gate.tile((1, block_size)),
         up.tile((1, block_size)),

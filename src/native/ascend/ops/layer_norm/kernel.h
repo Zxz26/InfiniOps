@@ -64,9 +64,9 @@ class Operator<LayerNorm, Device::Type::kAscend> : public LayerNorm {
       throw std::runtime_error("LayerNorm: aclCreateIntArray failed");
     }
 
-    // Scratch buffers for meanOut and rstdOut (shape = [d0, ..., d_{r-2}, 1],
-    // FP32). CANN aclnnLayerNorm expects non-null mean/rstd output tensors with
-    // trailing dim 1.
+    // Use FP32 scratch buffers for `meanOut` and `rstdOut` with shape `[d0,
+    // ..., d_{r-2}, 1]`. The CANN `aclnnLayerNorm` API requires both outputs to
+    // be non-null with a trailing dimension of one.
     stat_shape_.assign(input.shape().begin(), input.shape().end());
     stat_shape_.back() = 1;
     stat_strides_.resize(stat_shape_.size());
@@ -180,22 +180,39 @@ class Operator<LayerNorm, Device::Type::kAscend> : public LayerNorm {
   }
 
   bool has_bias_{false};
+
   Tensor::Size output_size_{0};
+
   std::vector<int64_t> norm_shape_;
+
   std::vector<int64_t> stat_shape_;
+
   std::vector<int64_t> stat_strides_;
+
   uint64_t stat_elems_{0};
+
   uint64_t stat_bytes_{0};
+
   aclIntArray* norm_shape_arr_{nullptr};
+
   mutable ascend::AclTensorCache in_cache_;
+
   mutable ascend::AclTensorCache weight_cache_;
+
   mutable ascend::AclTensorCache bias_cache_;
+
   mutable ascend::AclTensorCache out_cache_;
+
   mutable aclTensor* mean_tensor_{nullptr};
+
   mutable aclTensor* rstd_tensor_{nullptr};
+
   mutable aclOpExecutor* executor_{nullptr};
+
   mutable uint64_t ws_size_{0};
+
   mutable uint64_t ws_aligned_{0};
+
   mutable uint64_t total_ws_size_{0};
 };
 

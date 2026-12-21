@@ -13,10 +13,11 @@ class Operator<RotaryEmbedding, Device::Type::kHygon, 9>
     : public RotaryEmbedding {
  public:
   using RotaryEmbedding::RotaryEmbedding;
+
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=4); other shapes fall
-  // back to native.
+  // This kernel handles NeoX RoPE (`head_size` is 128 and the token count is at
+  // most 4). Other shapes fall back to the native implementation.
   static bool supports(const Tensor positions, Tensor query,
                        std::optional<Tensor> key, const Tensor cos_sin_cache,
                        int64_t head_size, bool is_neox,
@@ -77,8 +78,8 @@ class Operator<RotaryEmbedding, Device::Type::kHygon, 9>
       int64_t k_token_stride = 0;
       parse_qk(positions, *key, tokens, k_heads, k_token_stride);
 
-      // Fuse adjacent packed Q+K slices into a single 3D launch without
-      // touching V.
+      // Fuse adjacent `Q` and `K` slices into one 3D launch without touching
+      // `V`.
       const auto* q_bytes = static_cast<const uint8_t*>(query.data());
       const auto* k_bytes = static_cast<const uint8_t*>(key->data());
       const std::ptrdiff_t expected_offset =

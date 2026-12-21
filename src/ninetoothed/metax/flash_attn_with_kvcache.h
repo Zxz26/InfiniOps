@@ -44,8 +44,9 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
         "cache_seqlens");
   }
 
-  // Specialized for paged causal decode (28Q/4KV, head_dim=128, page_size=256);
-  // other shapes fall back to native.
+  // This kernel handles paged causal decode (28 query heads, four KV heads,
+  // `head_dim=128`, `page_size=256`). Other shapes fall back to the native
+  // implementation.
   static bool supports(const Config& config, const Tensor q, Tensor k_cache,
                        Tensor v_cache, const std::optional<Tensor> k,
                        const std::optional<Tensor> v,
@@ -71,7 +72,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
       return false;
     }
 
-    // Strictly paged causal decode so dense vision FA falls through to slot 16.
+    // Restrict this kernel to paged causal decode so dense vision attention
+    // reaches slot 16.
     if (!block_table || !cache_seqlens || !causal || k || v || rotary_cos ||
         rotary_sin || cache_batch_idx || cache_leftpad || alibi_slopes ||
         softcap != 0.0 || num_splits != 0 || return_softmax_lse ||
@@ -117,8 +119,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
     const int64_t table_pitch = dim(*block_table, 1);
     const int64_t bound =
         config_ptr_ ? FlashAttnWithKvcacheConfig::BoundFrom(*config_ptr_) : 0;
-    // B>=8 saturates 104 C500 SMs at S4 up to S=1024; smaller batches switch at
-    // 256.
+    // At `B >= 8`, four splits saturate the 104 C500 SMs through `S=1024`.
+    // Smaller batches switch at `S=256`.
     const int64_t s16_bound = (batch >= 8) ? 1024 : 256;
     const int64_t s16_pitch = (batch >= 8) ? 4 : 1;
     const bool use_s16 =

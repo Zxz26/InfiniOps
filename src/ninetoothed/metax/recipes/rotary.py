@@ -19,6 +19,7 @@ def rope_layout(
     def tile_head(tensor):
         tiled = tensor.tile((1, 1, 64))
         tiled.dtype = tiled.dtype.squeeze((0, 1))
+
         return tiled
 
     return (
@@ -53,6 +54,7 @@ def rope_app(
 def emit(out_dir, dtypes):
     """Export BF16/FP16 3D dynamic token-stride NeoX RoPE kernels (head_dim=128, w1)."""
     exported = []
+
     for nt_dtype, suffix in dtypes:
 
         def tensor3(dtype=nt_dtype):

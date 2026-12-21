@@ -17,6 +17,7 @@ template <>
 class Operator<Softmax, Device::Type::kAscend, 9> : public Softmax {
  public:
   using Softmax::Softmax;
+
   using Softmax::operator();
 
   static bool supports(const Tensor input, const int64_t dim,
@@ -26,8 +27,8 @@ class Operator<Softmax, Device::Type::kAscend, 9> : public Softmax {
         dim < 0 ? dim + static_cast<int64_t>(input.ndim()) : dim;
     if (norm_dim != static_cast<int64_t>(input.ndim()) - 1) return false;
     const auto dt = input.dtype();
-    // Guard against regressions on very large multi-million-element Softmax
-    // tensors where CANN's native SoftmaxV2 has higher sustained throughput.
+    // Use the native CANN `SoftmaxV2` implementation on very large tensors to
+    // preserve sustained throughput.
     return (dt == DataType::kBFloat16 || dt == DataType::kFloat16) &&
            out.dtype() == dt && (!dtype.has_value() || *dtype == dt) &&
            input.IsContiguous() && out.IsContiguous() &&
