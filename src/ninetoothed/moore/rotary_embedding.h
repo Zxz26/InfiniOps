@@ -15,7 +15,8 @@ class Operator<RotaryEmbedding, Device::Type::kMoore, 9>
   using RotaryEmbedding::RotaryEmbedding;
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=32); other shapes fall back to native.
+  // Specialized for NeoX RoPE (head_size=128, tokens<=32); other shapes fall
+  // back to native.
   static bool supports(const Tensor positions, Tensor query,
                        std::optional<Tensor> key, const Tensor cos_sin_cache,
                        const int64_t head_size, const bool is_neox,
@@ -83,22 +84,25 @@ class Operator<RotaryEmbedding, Device::Type::kMoore, 9>
           static_cast<const char*>(query.data()) + q_heads * 128 * 2;
       if (!adjacent || (tokens > 1 && key->stride(0) != query.stride(0))) {
         throw std::invalid_argument(
-            "moore NineToothed RotaryEmbedding requires adjacent packed Q and K");
+            "moore NineToothed RotaryEmbedding requires adjacent packed Q and "
+            "K");
       }
       total_heads += dim(*key, 1);
     }
 
     const int64_t pitch = query.stride(0);
-    const Arg first_half{query.data(), {tokens, total_heads, 64}, {pitch, 128, 1}};
+    const Arg first_half{
+        query.data(), {tokens, total_heads, 64}, {pitch, 128, 1}};
     const Arg second_half{static_cast<const char*>(query.data()) + 64 * 2,
                           {tokens, total_heads, 64},
                           {pitch, 128, 1}};
-    launch_by_dtype(nt_moore_rope_neox128_bf16, nt_moore_rope_neox128_fp16,
-                    query, static_cast<uint64_t>(tokens * total_heads), stream_,
-                    {first_half, second_half,
-                     Arg{cos_sin_cache.data(), {tokens, total_heads, 64}, {0, 0, 0}},
-                     Arg{positions.data(), {tokens, total_heads, 64}, {0, 0, 0}},
-                     Arg{&total_heads}, first_half, second_half});
+    launch_by_dtype(
+        nt_moore_rope_neox128_bf16, nt_moore_rope_neox128_fp16, query,
+        static_cast<uint64_t>(tokens * total_heads), stream_,
+        {first_half, second_half,
+         Arg{cos_sin_cache.data(), {tokens, total_heads, 64}, {0, 0, 0}},
+         Arg{positions.data(), {tokens, total_heads, 64}, {0, 0, 0}},
+         Arg{&total_heads}, first_half, second_half});
   }
 };
 

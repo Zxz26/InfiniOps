@@ -43,12 +43,11 @@ class Operator<Softmax, Device::Type::kAscend, 9> : public Softmax {
     const int64_t n = static_cast<int64_t>(out.size(-1));
     const int64_t m = static_cast<int64_t>(out.numel()) / n;
     const auto launch = (input.dtype() == DataType::kFloat16)
-        ? launch_nt_ascend_softmax_fp16
-        : launch_nt_ascend_softmax_bf16;
-    const int rc = launch(
-        reinterpret_cast<int64_t>(input.data()),
-        reinterpret_cast<int64_t>(out.data()), m, n, n, 1, m, n,
-        n, 1, stream);
+                            ? launch_nt_ascend_softmax_fp16
+                            : launch_nt_ascend_softmax_bf16;
+    const int rc = launch(reinterpret_cast<int64_t>(input.data()),
+                          reinterpret_cast<int64_t>(out.data()), m, n, n, 1, m,
+                          n, n, 1, stream);
     if (rc != 0) {
       throw std::runtime_error("NineToothed Ascend `Softmax` launch failed");
     }

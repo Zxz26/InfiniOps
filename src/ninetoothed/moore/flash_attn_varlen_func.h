@@ -16,7 +16,8 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 9>
   using FlashAttnVarlenFunc::FlashAttnVarlenFunc;
   using FlashAttnVarlenFunc::operator();
 
-  // Specialized for paged causal prefill (28Q/4KV, head_dim=128, page_size=256); other shapes fall back to native.
+  // Specialized for paged causal prefill (28Q/4KV, head_dim=128,
+  // page_size=256); other shapes fall back to native.
   static bool supports(
       const Tensor q, const Tensor k, const Tensor v, const Tensor cu_seqlens_q,
       const Tensor cu_seqlens_k, const std::optional<Tensor> alibi_slopes,
@@ -50,7 +51,8 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 9>
            cu_seqlens_k.dtype() == DataType::kInt32 &&
            block_table->dtype() == DataType::kInt32 &&
            block_table->size(0) + 1 == cu_seqlens_q.size(0) &&
-           q.size(0) >= 128 && q.size(0) <= 32768 && max_seqlen_q >= 128 && max_seqlen_k > 0 &&
+           q.size(0) >= 128 && q.size(0) <= 32768 && max_seqlen_q >= 128 &&
+           max_seqlen_k > 0 &&
            max_seqlen_k <= static_cast<int64_t>(block_table->size(1)) * 256 &&
            (!softmax_scale ||
             std::abs(*softmax_scale - 1.0 / std::sqrt(128.0)) < 1e-8);
@@ -81,13 +83,13 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore, 9>
       return {tensor.data(), {28, total, 128}, {0, 0, 0}};
     };
 
-    launch_by_dtype(nt_moore_paged_prefill_bf16, nt_moore_paged_prefill_fp16, q,
-                    28 * div_up(total, 128), stream_,
-                    {ptr_view(q), ptr_view(k), ptr_view(v),
-                     ptr_view(cu_seqlens_q), ptr_view(cu_seqlens_k),
-                     ptr_view(*block_table), Arg{&batch}, Arg{&pitch},
-                     Arg{&total}, Arg{&max_tiles}, Arg{&q_pitch},
-                     Arg{out.data(), {28, total, 128}, {128, 3584, 1}}});
+    launch_by_dtype(
+        nt_moore_paged_prefill_bf16, nt_moore_paged_prefill_fp16, q,
+        28 * div_up(total, 128), stream_,
+        {ptr_view(q), ptr_view(k), ptr_view(v), ptr_view(cu_seqlens_q),
+         ptr_view(cu_seqlens_k), ptr_view(*block_table), Arg{&batch},
+         Arg{&pitch}, Arg{&total}, Arg{&max_tiles}, Arg{&q_pitch},
+         Arg{out.data(), {28, total, 128}, {128, 3584, 1}}});
   }
 };
 

@@ -75,18 +75,16 @@ class Operator<Convolution, Device::Type::kMoore, 9> : public Convolution {
     const int64_t rows = n * oh * ow;
     const int64_t inner = c * kh * kw;
 
-    const Arg patch{x.data(),
-                    {n, oh, ow, c, kh, kw},
-                    {c * h * w, kh * w, kw, h * w, w, 1}};
+    const Arg patch{
+        x.data(), {n, oh, ow, c, kh, kw}, {c * h * w, kh * w, kw, h * w, w, 1}};
     const Arg filt{weight.data(), {inner, oc}, {1, inner}};
     const Arg dst{out.data(), {n, oh, ow, oc}, {oc * oh * ow, ow, 1, oh * ow}};
     const uint64_t grid = div_up(rows, 64) * div_up(oc, 128);
 
     if (bias) {
-      launch_by_dtype(nt_moore_conv_bias_bf16, nt_moore_conv_bias_fp16, x, grid,
-                      stream_,
-                      {patch, filt, Arg{bias->data(), {oc, rows}, {1, 0}},
-                       Arg{&oc}, dst});
+      launch_by_dtype(
+          nt_moore_conv_bias_bf16, nt_moore_conv_bias_fp16, x, grid, stream_,
+          {patch, filt, Arg{bias->data(), {oc, rows}, {1, 0}}, Arg{&oc}, dst});
     } else {
       launch_by_dtype(nt_moore_conv_plain_bf16, nt_moore_conv_plain_fp16, x,
                       grid, stream_, {patch, filt, dst});

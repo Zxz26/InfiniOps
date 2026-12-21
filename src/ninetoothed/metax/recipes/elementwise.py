@@ -21,7 +21,7 @@ def broadcast_add_layout(lhs, rhs, out):
 
 
 def broadcast_add_app(lhs, rhs, out):
-    out = lhs + rhs
+    out = lhs + rhs  # noqa: F841
 
 
 def residual_add_layout(lhs, rhs, out):
@@ -29,7 +29,7 @@ def residual_add_layout(lhs, rhs, out):
 
 
 def residual_add_app(lhs, rhs, out):
-    out = lhs + rhs
+    out = lhs + rhs  # noqa: F841
 
 
 def gelu_layout(src, out):
@@ -38,13 +38,13 @@ def gelu_layout(src, out):
 
 def gelu_none_app(src, out):
     val = src.to(ntl.float32)
-    out = (val * 0.5) * (1.0 + ntl.erf(val * 0.7071067811865475))
+    out = (val * 0.5) * (1.0 + ntl.erf(val * 0.7071067811865475))  # noqa: F841
 
 
 def gelu_tanh_app(src, out):
     val = src.to(ntl.float32)
     inner = 0.7978845608028654 * (val + 0.044715 * val * val * val)
-    out = val / (1.0 + ntl.exp(-2.0 * inner))
+    out = val / (1.0 + ntl.exp(-2.0 * inner))  # noqa: F841
 
 
 def silu_and_mul_layout(gate, up, out):
@@ -53,13 +53,14 @@ def silu_and_mul_layout(gate, up, out):
 
 def silu_and_mul_app(gate, up, out):
     g = gate.to(ntl.float32)
-    out = (g / (1.0 + ntl.exp(-g))) * up.to(ntl.float32)
+    out = (g / (1.0 + ntl.exp(-g))) * up.to(ntl.float32)  # noqa: F841
 
 
 def emit(out_dir, dtypes):
     """Export BF16/FP16 Add (broadcast/residual), Gelu (none/tanh), and SiluAndMul."""
     exported = []
     for nt_dtype, suffix in dtypes:
+
         def vec1(dtype=nt_dtype):
             return nt.Tensor(1, dtype=dtype, other=0)
 

@@ -42,11 +42,11 @@ class Operator<SiluAndMul, Device::Type::kAscend, 9> : public SiluAndMul {
     const int64_t gate_ptr = reinterpret_cast<int64_t>(input.data());
     const int64_t up_ptr = gate_ptr + d * 2;
     const auto launch = (input.dtype() == DataType::kFloat16)
-        ? launch_nt_ascend_silu_and_mul_fp16
-        : launch_nt_ascend_silu_and_mul_bf16;
-    const int rc = launch(
-        gate_ptr, up_ptr, reinterpret_cast<int64_t>(out.data()),
-        m, d, 2 * d, 1, m, d, 2 * d, 1, m, d, d, 1, stream);
+                            ? launch_nt_ascend_silu_and_mul_fp16
+                            : launch_nt_ascend_silu_and_mul_bf16;
+    const int rc =
+        launch(gate_ptr, up_ptr, reinterpret_cast<int64_t>(out.data()), m, d,
+               2 * d, 1, m, d, 2 * d, 1, m, d, d, 1, stream);
     if (rc != 0) {
       throw std::runtime_error("NineToothed Ascend `SiluAndMul` launch failed");
     }

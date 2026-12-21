@@ -53,8 +53,7 @@ class Operator<Convolution, Device::Type::kAscend> : public Convolution {
     if (out.HasBroadcastDim()) return false;
     if (bias.has_value()) {
       if (bias->device() != input.device() || bias->ndim() != 1 ||
-          bias->size(0) != weight.size(0) ||
-          !IsSupportedDtype(bias->dtype())) {
+          bias->size(0) != weight.size(0) || !IsSupportedDtype(bias->dtype())) {
         return false;
       }
     }
@@ -77,14 +76,14 @@ class Operator<Convolution, Device::Type::kAscend> : public Convolution {
     if (bias.has_value()) {
       bias_cache_ = FormattedTensorCache(*bias, ACL_FORMAT_ND);
     }
-    stride_arr_ = aclCreateIntArray(metadata_.stride.data(),
-                                    metadata_.stride.size());
-    padding_arr_ = aclCreateIntArray(metadata_.padding.data(),
-                                     metadata_.padding.size());
-    dilation_arr_ = aclCreateIntArray(metadata_.dilation.data(),
-                                      metadata_.dilation.size());
-    output_padding_arr_ = aclCreateIntArray(output_padding_.data(),
-                                            output_padding_.size());
+    stride_arr_ =
+        aclCreateIntArray(metadata_.stride.data(), metadata_.stride.size());
+    padding_arr_ =
+        aclCreateIntArray(metadata_.padding.data(), metadata_.padding.size());
+    dilation_arr_ =
+        aclCreateIntArray(metadata_.dilation.data(), metadata_.dilation.size());
+    output_padding_arr_ =
+        aclCreateIntArray(output_padding_.data(), output_padding_.size());
     if (!stride_arr_ || !padding_arr_ || !dilation_arr_ ||
         !output_padding_arr_) {
       throw std::runtime_error("Convolution: aclCreateIntArray failed");
@@ -115,20 +114,20 @@ class Operator<Convolution, Device::Type::kAscend> : public Convolution {
     auto stream = static_cast<aclrtStream>(stream_);
     auto t_in = in_cache_.get(const_cast<void*>(input.data()));
     auto t_weight = weight_cache_.get(const_cast<void*>(weight.data()));
-    aclTensor* t_bias =
-        metadata_.has_bias ? bias_cache_.get(const_cast<void*>(bias->data()))
-                           : nullptr;
+    aclTensor* t_bias = metadata_.has_bias
+                            ? bias_cache_.get(const_cast<void*>(bias->data()))
+                            : nullptr;
     auto t_out = out_cache_.get(out.data());
 
     aclOpExecutor* executor = nullptr;
     uint64_t ws_size = 0;
     constexpr int8_t kCubeMathType = 0;
-    CheckStatus(aclnnConvolutionGetWorkspaceSize(
-                    t_in, t_weight, t_bias, stride_arr_, padding_arr_,
-                    dilation_arr_, transposed_, output_padding_arr_,
-                    metadata_.groups, t_out, kCubeMathType, &ws_size,
-                    &executor),
-                "aclnnConvolutionGetWorkspaceSize");
+    CheckStatus(
+        aclnnConvolutionGetWorkspaceSize(
+            t_in, t_weight, t_bias, stride_arr_, padding_arr_, dilation_arr_,
+            transposed_, output_padding_arr_, metadata_.groups, t_out,
+            kCubeMathType, &ws_size, &executor),
+        "aclnnConvolutionGetWorkspaceSize");
 
     auto& arena =
         ascend::GetWorkspacePool().Ensure(stream, ws_size, "convolution");

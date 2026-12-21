@@ -13,7 +13,7 @@ import ninetoothed as nt
 from ninetoothed.backends.materializers import iluvatar_aot
 from ninetoothed.compiler import lower
 
-_PREFILL_TEMPLATE = '''
+_PREFILL_TEMPLATE = """
 import ninetoothed.language as ntl
 
 
@@ -97,9 +97,9 @@ def prefill(q, k, v, cq, ck, table, batch, pitch, total, max_tiles, q_pitch, out
         peak = maximum
 
     out = acc / ntl.maximum(den, 1e-20)[:, None]
-'''
+"""
 
-_SPLIT_TEMPLATE = '''
+_SPLIT_TEMPLATE = """
 import ninetoothed.language as ntl
 
 
@@ -173,9 +173,9 @@ def decode(q, k, v, tab, lens, pitch, q_pitch, part, lse):
         -1e20,
     )
     lse = lse_vec[:, None] + ntl.zeros((16, 128), dtype=ntl.float32)
-'''
+"""
 
-_MERGE_TEMPLATE = '''
+_MERGE_TEMPLATE = """
 import ninetoothed.language as ntl
 
 
@@ -207,9 +207,9 @@ def merge(part, stats, out):
         den = den * a_old + a_new
         peak = new_peak
     out = acc / ntl.maximum(den, 1e-20)
-'''
+"""
 
-_VISION_TEMPLATE = '''
+_VISION_TEMPLATE = """
 import ninetoothed.language as ntl
 
 
@@ -244,7 +244,7 @@ def dense(q, k, v, length, o):
         den = den * alpha + ntl.sum(prob, 1)
         peak = maximum
     o = acc / den[:, None]
-'''
+"""
 
 
 def _materialize(out_dir: Path, name: str, source: str):
@@ -282,7 +282,14 @@ def emit(out_dir: Path, dtypes):
             specs = (
                 [
                     make_tensor((q_heads, shared_dim, 128), d)
-                    for d in (nt_dtype, nt_dtype, nt_dtype, nt.int32, nt.int32, nt.int32)
+                    for d in (
+                        nt_dtype,
+                        nt_dtype,
+                        nt_dtype,
+                        nt.int32,
+                        nt.int32,
+                        nt.int32,
+                    )
                 ]
                 + [make_tensor((), nt.int64) for _ in range(5)]
                 + [make_tensor((q_heads, shared_dim, 128), nt_dtype)]
@@ -331,19 +338,18 @@ def emit(out_dir: Path, dtypes):
                         ntl_dtype=ntl_dtype,
                     ),
                 )
-                split_name = f"nt_iluvatar_decode_split_kv{kv_heads}_s{num_splits}_{suffix}"
-                split_specs = (
-                    [
-                        make_tensor((shared_dim, 1, 1), d)
-                        for d in (nt_dtype, nt_dtype, nt_dtype, nt.int32, nt.int32)
-                    ]
-                    + [
-                        make_tensor((), nt.int64),
-                        make_tensor((), nt.int64),
-                        make_tensor((shared_dim, 7, 128), nt.float32),
-                        make_tensor((shared_dim, 7, 1), nt.float32),
-                    ]
+                split_name = (
+                    f"nt_iluvatar_decode_split_kv{kv_heads}_s{num_splits}_{suffix}"
                 )
+                split_specs = [
+                    make_tensor((shared_dim, 1, 1), d)
+                    for d in (nt_dtype, nt_dtype, nt_dtype, nt.int32, nt.int32)
+                ] + [
+                    make_tensor((), nt.int64),
+                    make_tensor((), nt.int64),
+                    make_tensor((shared_dim, 7, 128), nt.float32),
+                    make_tensor((shared_dim, 7, 1), nt.float32),
+                ]
                 split_art = lower(
                     split_mod.layout,
                     split_mod.decode,
@@ -400,7 +406,7 @@ def emit(out_dir: Path, dtypes):
             _VISION_TEMPLATE.format(ntl_dtype=ntl_dtype),
         )
         vis_name = f"nt_iluvatar_vision_{suffix}"
-        t4 = lambda d=nt_dtype: nt.Tensor(4, dtype=d, other=0)
+        t4 = lambda d=nt_dtype: nt.Tensor(4, dtype=d, other=0)  # noqa: E731
         vis_specs = [t4(), t4(), t4(), nt.Tensor(0, dtype=nt.int64), t4()]
         vis_art = lower(
             vis_mod.layout,

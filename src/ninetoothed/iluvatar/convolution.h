@@ -30,11 +30,11 @@ class Operator<Convolution, Device::Type::kIluvatar, 9> : public Convolution {
     }
     const int64_t kh = dim(w, 2);
     const int64_t kw = dim(w, 3);
-    return dim(x, 0) >= 1 && dim(x, 1) * kh * kw >= 72 &&
-           stride[0] == kh && stride[1] == kw && dim(x, 2) % kh == 0 &&
-           dim(x, 3) % kw == 0 && dim(x, 1) == dim(w, 1) &&
-           dim(out, 0) == dim(x, 0) && dim(out, 1) == dim(w, 0) &&
-           dim(out, 2) == dim(x, 2) / kh && dim(out, 3) == dim(x, 3) / kw &&
+    return dim(x, 0) >= 1 && dim(x, 1) * kh * kw >= 72 && stride[0] == kh &&
+           stride[1] == kw && dim(x, 2) % kh == 0 && dim(x, 3) % kw == 0 &&
+           dim(x, 1) == dim(w, 1) && dim(out, 0) == dim(x, 0) &&
+           dim(out, 1) == dim(w, 0) && dim(out, 2) == dim(x, 2) / kh &&
+           dim(out, 3) == dim(x, 3) / kw &&
            (!bias || (compatible(x, *bias) && bias->ndim() == 1 &&
                       dim(*bias, 0) == dim(w, 0)));
   }

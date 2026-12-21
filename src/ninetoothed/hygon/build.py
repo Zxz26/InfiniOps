@@ -13,15 +13,15 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import ninetoothed as nt
-from ninetoothed.backends.emitters import ssa as nt_ssa
-from ninetoothed.backends.emitters import triton as nt_triton
-from ninetoothed.backends.materializers import hygon_aot
-from ninetoothed.frontend import python as nt_frontend
-from ninetoothed.ir import operations as nt_ops
-import triton
+import ninetoothed as nt  # noqa: E402
+from ninetoothed.backends.emitters import ssa as nt_ssa  # noqa: E402
+from ninetoothed.backends.emitters import triton as nt_triton  # noqa: E402
+from ninetoothed.backends.materializers import hygon_aot  # noqa: E402
+from ninetoothed.frontend import python as nt_frontend  # noqa: E402
+from ninetoothed.ir import operations as nt_ops  # noqa: E402
+import triton  # noqa: E402
 
-from recipes import attention, convolution, elementwise, normalization, rotary
+from recipes import attention, convolution, elementwise, normalization, rotary  # noqa: E402
 
 DTYPES = (
     (nt.bfloat16, "bf16"),

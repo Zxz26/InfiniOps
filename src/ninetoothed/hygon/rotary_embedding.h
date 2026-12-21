@@ -15,7 +15,8 @@ class Operator<RotaryEmbedding, Device::Type::kHygon, 9>
   using RotaryEmbedding::RotaryEmbedding;
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=4); other shapes fall back to native.
+  // Specialized for NeoX RoPE (head_size=128, tokens<=4); other shapes fall
+  // back to native.
   static bool supports(const Tensor positions, Tensor query,
                        std::optional<Tensor> key, const Tensor cos_sin_cache,
                        int64_t head_size, bool is_neox,
@@ -62,8 +63,7 @@ class Operator<RotaryEmbedding, Device::Type::kHygon, 9>
 
   void operator()(const Tensor positions, Tensor query,
                   std::optional<Tensor> key, const Tensor cos_sin_cache,
-                  int64_t head_size, bool is_neox,
-                  int64_t rope_dim_offset = 0,
+                  int64_t head_size, bool is_neox, int64_t rope_dim_offset = 0,
                   bool inverse = false) const override {
     using namespace hygon_nt;
 
@@ -77,7 +77,8 @@ class Operator<RotaryEmbedding, Device::Type::kHygon, 9>
       int64_t k_token_stride = 0;
       parse_qk(positions, *key, tokens, k_heads, k_token_stride);
 
-      // Fuse adjacent packed Q+K slices into a single 3D launch without touching V.
+      // Fuse adjacent packed Q+K slices into a single 3D launch without
+      // touching V.
       const auto* q_bytes = static_cast<const uint8_t*>(query.data());
       const auto* k_bytes = static_cast<const uint8_t*>(key->data());
       const std::ptrdiff_t expected_offset =
@@ -151,7 +152,8 @@ class Operator<RotaryEmbedding, Device::Type::kHygon, 9>
     const auto* base = static_cast<const uint8_t*>(target.data());
     const void* first_ptr = base;
     const void* second_ptr = base + 64 * 2;
-    const Arg first_half{first_ptr, {tokens, heads, 64}, {token_stride, 128, 1}};
+    const Arg first_half{
+        first_ptr, {tokens, heads, 64}, {token_stride, 128, 1}};
     const Arg second_half{
         second_ptr, {tokens, heads, 64}, {token_stride, 128, 1}};
     const Arg cache_view{cos_sin_cache.data(), {tokens, heads, 64}, {0, 0, 0}};

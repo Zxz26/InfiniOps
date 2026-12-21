@@ -13,7 +13,8 @@ class Operator<LayerNorm, Device::Type::kIluvatar, 9> : public LayerNorm {
   using LayerNorm::LayerNorm;
   using LayerNorm::operator();
 
-  // Specialized for hidden width 3584 (32<=rows<=192); other shapes fall back to native.
+  // Specialized for hidden width 3584 (32<=rows<=192); other shapes fall back
+  // to native.
   static bool supports(Tensor x, Tensor weight,
                        const std::optional<Tensor> bias, float /*eps*/,
                        Tensor out) {

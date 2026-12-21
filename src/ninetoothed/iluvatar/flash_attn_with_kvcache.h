@@ -17,24 +17,21 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
  public:
   using FlashAttnWithKvcache::FlashAttnWithKvcache;
 
-  static bool supports(const Tensor /*q*/, Tensor /*k_cache*/,
-                       Tensor /*v_cache*/, const std::optional<Tensor> /*k*/,
-                       const std::optional<Tensor> /*v*/,
-                       const std::optional<Tensor> /*rotary_cos*/,
-                       const std::optional<Tensor> /*rotary_sin*/,
-                       const int64_t /*cache_seqlens*/,
-                       const std::optional<Tensor> /*cache_batch_idx*/,
-                       const std::optional<Tensor> /*cache_leftpad*/,
-                       const std::optional<Tensor> /*block_table*/,
-                       const std::optional<Tensor> /*alibi_slopes*/,
-                       const std::optional<double> /*softmax_scale*/,
-                       const bool /*causal*/,
-                       const std::vector<int64_t> /*window_size*/,
-                       const double /*softcap*/,
-                       const bool /*rotary_interleaved*/,
-                       const int64_t /*num_splits*/,
-                       const bool /*return_softmax_lse*/, Tensor /*out*/,
-                       std::optional<Tensor> /*softmax_lse*/) {
+  static bool supports(
+      const Tensor /*q*/, Tensor /*k_cache*/, Tensor /*v_cache*/,
+      const std::optional<Tensor> /*k*/, const std::optional<Tensor> /*v*/,
+      const std::optional<Tensor> /*rotary_cos*/,
+      const std::optional<Tensor> /*rotary_sin*/,
+      const int64_t /*cache_seqlens*/,
+      const std::optional<Tensor> /*cache_batch_idx*/,
+      const std::optional<Tensor> /*cache_leftpad*/,
+      const std::optional<Tensor> /*block_table*/,
+      const std::optional<Tensor> /*alibi_slopes*/,
+      const std::optional<double> /*softmax_scale*/, const bool /*causal*/,
+      const std::vector<int64_t> /*window_size*/, const double /*softcap*/,
+      const bool /*rotary_interleaved*/, const int64_t /*num_splits*/,
+      const bool /*return_softmax_lse*/, Tensor /*out*/,
+      std::optional<Tensor> /*softmax_lse*/) {
     return false;
   }
 
@@ -56,10 +53,12 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
                   const bool /*return_softmax_lse*/, Tensor /*out*/,
                   std::optional<Tensor> /*softmax_lse*/) const override {
     throw std::invalid_argument(
-        "iluvatar FlashAttnWithKvcache requires tensor or absent cache_seqlens");
+        "iluvatar FlashAttnWithKvcache requires tensor or absent "
+        "cache_seqlens");
   }
 
-  // Specialized for dense vision FA (16H x 72D) and paged decode (14Q/2KV or 28Q/4KV, head_dim=128, page_size=256); other shapes fall back to native.
+  // Specialized for dense vision FA (16H x 72D) and paged decode (14Q/2KV or
+  // 28Q/4KV, head_dim=128, page_size=256); other shapes fall back to native.
   static bool supports(const Config& config, const Tensor q, Tensor k_cache,
                        Tensor v_cache, const std::optional<Tensor> k,
                        const std::optional<Tensor> v,
@@ -85,7 +84,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
       return false;
     }
 
-    // 1. Paged causal GQA decode (TP=2 14Q/2KV and TP=1 28Q/4KV, arbitrary B>=1).
+    // 1. Paged causal GQA decode (TP=2 14Q/2KV and TP=1 28Q/4KV, arbitrary
+    // B>=1).
     if (block_table && cache_seqlens) {
       const auto bound = FlashAttnWithKvcacheConfig::BoundFrom(config);
       const int64_t kv_heads = dim(k_cache, 2);
@@ -156,7 +156,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kIluvatar, 9>
       const int64_t b = dim(q, 0);
       const int64_t q_heads = dim(q, 2);
       const int64_t kv_heads = dim(k_cache, 2);
-      // Small batches saturate BI-V150's 16 CUs with 16 splits; B > 4 prefers 4 splits.
+      // Small batches saturate BI-V150's 16 CUs with 16 splits; B > 4 prefers 4
+      // splits.
       const int64_t splits = (b <= 4) ? 16 : 4;
       const int64_t programs = b * kv_heads * splits;
       const int64_t pitch = dim(*block_table, 1);

@@ -17,7 +17,8 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kIluvatar, 9>
   using FlashAttnVarlenFunc::FlashAttnVarlenFunc;
   using FlashAttnVarlenFunc::operator();
 
-  // Specialized for paged causal prefill (14Q/2KV or 28Q/4KV, head_dim=128, page_size=256); other shapes fall back to native.
+  // Specialized for paged causal prefill (14Q/2KV or 28Q/4KV, head_dim=128,
+  // page_size=256); other shapes fall back to native.
   static bool supports(
       const Tensor q, const Tensor k, const Tensor v, const Tensor cu_seqlens_q,
       const Tensor cu_seqlens_k, const std::optional<Tensor> alibi_slopes,
@@ -60,19 +61,16 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kIluvatar, 9>
             std::abs(*softmax_scale - 1.0 / std::sqrt(128.0)) < 1e-8);
   }
 
-  void operator()(const Tensor q, const Tensor k, const Tensor v,
-                  const Tensor cu_seqlens_q, const Tensor cu_seqlens_k,
-                  const std::optional<Tensor> /*alibi_slopes*/,
-                  const std::optional<Tensor> block_table,
-                  const int64_t /*max_seqlen_q*/,
-                  const int64_t /*max_seqlen_k*/, const double /*dropout_p*/,
-                  const std::optional<double> /*softmax_scale*/,
-                  const bool /*causal*/,
-                  const std::vector<int64_t> /*window_size*/,
-                  const double /*softcap*/, const bool /*deterministic*/,
-                  const bool /*return_attn_probs*/, Tensor out,
-                  std::optional<Tensor> /*softmax_lse*/,
-                  std::optional<Tensor> /*s_dmask*/) const override {
+  void operator()(
+      const Tensor q, const Tensor k, const Tensor v, const Tensor cu_seqlens_q,
+      const Tensor cu_seqlens_k, const std::optional<Tensor> /*alibi_slopes*/,
+      const std::optional<Tensor> block_table, const int64_t /*max_seqlen_q*/,
+      const int64_t /*max_seqlen_k*/, const double /*dropout_p*/,
+      const std::optional<double> /*softmax_scale*/, const bool /*causal*/,
+      const std::vector<int64_t> /*window_size*/, const double /*softcap*/,
+      const bool /*deterministic*/, const bool /*return_attn_probs*/,
+      Tensor out, std::optional<Tensor> /*softmax_lse*/,
+      std::optional<Tensor> /*s_dmask*/) const override {
     using namespace iluvatar_nt;
     const int64_t total = dim(q, 0);
     const int64_t q_heads = dim(q, 1);
@@ -90,7 +88,8 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kIluvatar, 9>
     const Kernel fp16 = (kv_heads == 2) ? nt_iluvatar_prefill_kv2_fp16
                                         : nt_iluvatar_prefill_kv4_fp16;
     run(bf16, fp16, q,
-        static_cast<uint64_t>(q_heads) * div_up(static_cast<uint64_t>(total), 64),
+        static_cast<uint64_t>(q_heads) *
+            div_up(static_cast<uint64_t>(total), 64),
         stream_,
         {ptr(q), ptr(k), ptr(v), ptr(cu_seqlens_q), ptr(cu_seqlens_k),
          ptr(*block_table), Arg{&batch}, Arg{&pitch}, Arg{&total}, Arg{&tiles},

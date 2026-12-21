@@ -44,7 +44,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
         "cache_seqlens");
   }
 
-  // Specialized for paged causal decode (28Q/4KV, head_dim=128, page_size=256); other shapes fall back to native.
+  // Specialized for paged causal decode (28Q/4KV, head_dim=128, page_size=256);
+  // other shapes fall back to native.
   static bool supports(const Config& config, const Tensor q, Tensor k_cache,
                        Tensor v_cache, const std::optional<Tensor> k,
                        const std::optional<Tensor> v,
@@ -81,18 +82,18 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
 
     const int64_t bound = FlashAttnWithKvcacheConfig::BoundFrom(config);
     return q.size(0) >= 1 && q.size(1) == 1 && q.size(2) == 28 &&
-           q.size(3) == 128 && k_cache.size(1) == 256 &&
-           k_cache.size(2) == 4 && k_cache.size(3) == 128 &&
-           k_cache.shape() == v_cache.shape() && q.stride(3) == 1 &&
-           q.stride(2) == 128 && (q.size(0) == 1 || q.stride(0) >= 3584) &&
-           out.stride(3) == 1 && out.stride(2) == 128 &&
+           q.size(3) == 128 && k_cache.size(1) == 256 && k_cache.size(2) == 4 &&
+           k_cache.size(3) == 128 && k_cache.shape() == v_cache.shape() &&
+           q.stride(3) == 1 && q.stride(2) == 128 &&
+           (q.size(0) == 1 || q.stride(0) >= 3584) && out.stride(3) == 1 &&
+           out.stride(2) == 128 &&
            (out.size(0) == 1 || out.stride(0) == 3584) &&
            k_cache.IsContiguous() && v_cache.IsContiguous() &&
            block_table->IsContiguous() && cache_seqlens->IsContiguous() &&
            block_table->dtype() == DataType::kInt32 &&
-           cache_seqlens->dtype() == DataType::kInt32 &&
-           is_aligned_16(q) && is_aligned_16(k_cache) &&
-           is_aligned_16(v_cache) && is_aligned_16(out) &&
+           cache_seqlens->dtype() == DataType::kInt32 && is_aligned_16(q) &&
+           is_aligned_16(k_cache) && is_aligned_16(v_cache) &&
+           is_aligned_16(out) &&
            (bound == 0 ||
             static_cast<int64_t>(block_table->size(1)) * 256 >= bound) &&
            (!softmax_scale ||
@@ -116,7 +117,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
     const int64_t table_pitch = dim(*block_table, 1);
     const int64_t bound =
         config_ptr_ ? FlashAttnWithKvcacheConfig::BoundFrom(*config_ptr_) : 0;
-    // B>=8 saturates 104 C500 SMs at S4 up to S=1024; smaller batches switch at 256.
+    // B>=8 saturates 104 C500 SMs at S4 up to S=1024; smaller batches switch at
+    // 256.
     const int64_t s16_bound = (batch >= 8) ? 1024 : 256;
     const int64_t s16_pitch = (batch >= 8) ? 4 : 1;
     const bool use_s16 =
@@ -134,22 +136,21 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMetax, 9>
       return {tensor.data(), {programs, 1, 1}, {0, 0, 0}};
     };
 
-    const KernelFn split_bf16 =
-        use_s16 ? nt_metax_decode_split_s16_bf16 : nt_metax_decode_split_s4_bf16;
-    const KernelFn split_fp16 =
-        use_s16 ? nt_metax_decode_split_s16_fp16 : nt_metax_decode_split_s4_fp16;
-    const KernelFn merge_bf16 =
-        use_s16 ? nt_metax_decode_merge_s16_bf16 : nt_metax_decode_merge_s4_bf16;
-    const KernelFn merge_fp16 =
-        use_s16 ? nt_metax_decode_merge_s16_fp16 : nt_metax_decode_merge_s4_fp16;
+    const KernelFn split_bf16 = use_s16 ? nt_metax_decode_split_s16_bf16
+                                        : nt_metax_decode_split_s4_bf16;
+    const KernelFn split_fp16 = use_s16 ? nt_metax_decode_split_s16_fp16
+                                        : nt_metax_decode_split_s4_fp16;
+    const KernelFn merge_bf16 = use_s16 ? nt_metax_decode_merge_s16_bf16
+                                        : nt_metax_decode_merge_s4_bf16;
+    const KernelFn merge_fp16 = use_s16 ? nt_metax_decode_merge_s16_fp16
+                                        : nt_metax_decode_merge_s4_fp16;
 
-    launch_by_dtype(split_bf16, split_fp16, q, static_cast<uint64_t>(programs),
-                    stream_,
-                    {ptr_slot(q), ptr_slot(k_cache), ptr_slot(v_cache),
-                     ptr_slot(*block_table), ptr_slot(*cache_seqlens),
-                     Arg{&table_pitch}, Arg{&q_pitch},
-                     Arg{partial, {programs, 7, 128}, {896, 128, 1}},
-                     Arg{stats, {programs, 7, 1}, {7, 1, 1}}});
+    launch_by_dtype(
+        split_bf16, split_fp16, q, static_cast<uint64_t>(programs), stream_,
+        {ptr_slot(q), ptr_slot(k_cache), ptr_slot(v_cache),
+         ptr_slot(*block_table), ptr_slot(*cache_seqlens), Arg{&table_pitch},
+         Arg{&q_pitch}, Arg{partial, {programs, 7, 128}, {896, 128, 1}},
+         Arg{stats, {programs, 7, 1}, {7, 1, 1}}});
 
     launch_by_dtype(merge_bf16, merge_fp16, q,
                     static_cast<uint64_t>(batch * 28), stream_,

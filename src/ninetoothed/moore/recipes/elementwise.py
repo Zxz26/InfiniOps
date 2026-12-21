@@ -18,7 +18,7 @@ def broadcast_add_app(lhs, rhs, num_cols, out):
     safe_col = ntl.minimum(col, num_cols - 1)
     lhs_val = ntl.load(lhs.source.data_ptr() + row * num_cols + safe_col)
     rhs_val = ntl.load(rhs.source.data_ptr() + safe_col)
-    out = (lhs_val + rhs_val)[None, :]
+    out = (lhs_val + rhs_val)[None, :]  # noqa: F841
 
 
 def residual_add_layout(lhs, rhs, out):
@@ -26,7 +26,7 @@ def residual_add_layout(lhs, rhs, out):
 
 
 def residual_add_app(lhs, rhs, out):
-    out = lhs + rhs
+    out = lhs + rhs  # noqa: F841
 
 
 def silu_and_mul_layout(src, half_width, out):
@@ -42,7 +42,7 @@ def silu_and_mul_app(src, half_width, out):
     row_base = src.source.data_ptr() + row * (2 * half_width)
     gate = ntl.load(row_base + safe_col).to(ntl.float32)
     up = ntl.load(row_base + half_width + safe_col).to(ntl.float32)
-    out = ((gate / (1.0 + ntl.exp(-gate))) * up)[None, :]
+    out = ((gate / (1.0 + ntl.exp(-gate))) * up)[None, :]  # noqa: F841
 
 
 def gelu_none_layout(src, out):
@@ -51,13 +51,14 @@ def gelu_none_layout(src, out):
 
 def gelu_none_app(src, out):
     val = src.to(ntl.float32)
-    out = (val * 0.5) * (1.0 + ntl.erf(val * 0.7071067811865475))
+    out = (val * 0.5) * (1.0 + ntl.erf(val * 0.7071067811865475))  # noqa: F841
 
 
 def emit(out_dir, dtypes):
     """Export BF16/FP16 Broadcast Add, Residual Add, SiluAndMul, and Gelu kernels."""
     exported = []
     for nt_dtype, suffix in dtypes:
+
         def make_t1(dt=nt_dtype):
             return nt.Tensor(1, dtype=dt, other=0)
 
@@ -102,7 +103,11 @@ def emit(out_dir, dtypes):
             num_stages=1,
             const_strides={(0, 0): 1, (1, 0): 1, (2, 0): 1},
             aligned_inputs=(0, 1, 2),
-            divisible_by={(0, "sizes", 0): 16, (1, "sizes", 0): 16, (2, "sizes", 0): 16},
+            divisible_by={
+                (0, "sizes", 0): 16,
+                (1, "sizes", 0): 16,
+                (2, "sizes", 0): 16,
+            },
         )
         exported.append(res_name)
 

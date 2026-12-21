@@ -32,7 +32,9 @@ def _make_patch_tiles(x, w, out):
     result = out.flatten(end_dim=3).permute((1, 0)).tile((64, 64))
     patch = x.flatten(end_dim=3).flatten(start_dim=1).permute((1, 0))
 
-    weight_tiles = w.permute((1, 0)).tile((64, 16)).tile((1, -1)).expand((-1, result.shape[1]))
+    weight_tiles = (
+        w.permute((1, 0)).tile((64, 16)).tile((1, -1)).expand((-1, result.shape[1]))
+    )
     weight_tiles.dtype = weight_tiles.dtype.squeeze(0)
 
     patch_tiles = patch.tile((16, 64)).tile((-1, 1)).expand((result.shape[0], -1))
@@ -72,7 +74,7 @@ def emit(out_dir, dtypes):
     plain_strides = {(0, 5): 1, (1, 0): 1, (2, 2): 1}
 
     for nt_dtype, suffix in dtypes:
-        make_spec = lambda ndim, d=nt_dtype: nt.Tensor(ndim, dtype=d, other=0)
+        make_spec = lambda ndim, d=nt_dtype: nt.Tensor(ndim, dtype=d, other=0)  # noqa: E731
         bias_specs = [
             make_spec(6),
             make_spec(2),

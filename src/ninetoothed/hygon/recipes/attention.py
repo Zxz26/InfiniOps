@@ -16,7 +16,7 @@ import ninetoothed as nt
 from ninetoothed.backends.materializers import hygon_aot
 from ninetoothed.compiler import lower
 
-_SPLIT_TEMPLATE = '''
+_SPLIT_TEMPLATE = """
 import ninetoothed.language as ntl
 
 
@@ -81,9 +81,9 @@ def split_decode(q, k, v, tab, lens, pitch, q_pitch, part, lse):
         -1e20,
     )
     lse = lse_vec[:, None] + ntl.zeros((16, 128), dtype=ntl.float32)
-'''
+"""
 
-_MERGE_TEMPLATE = '''
+_MERGE_TEMPLATE = """
 import ninetoothed.language as ntl
 
 
@@ -115,7 +115,7 @@ def merge_splits(part, stats, out):
         den = den * a_old + a_new
         peak = new_peak
     out = acc / ntl.maximum(den, 1e-20)
-'''
+"""
 
 
 def _materialize_recipe(out_dir: Path, name: str, source: str):

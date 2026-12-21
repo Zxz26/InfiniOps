@@ -32,11 +32,11 @@ class Operator<Gelu, Device::Type::kMetax, 9> : public Gelu {
 
     const int64_t total = count(input);
     const bool is_tanh = approximate == "tanh";
-    launch_by_dtype(is_tanh ? nt_metax_gelu_tanh_bf16 : nt_metax_gelu_none_bf16,
-                    is_tanh ? nt_metax_gelu_tanh_fp16 : nt_metax_gelu_none_fp16,
-                    input, div_up(total, 2048), stream_,
-                    {Arg{input.data(), {total}, {1}},
-                     Arg{out.data(), {total}, {1}}});
+    launch_by_dtype(
+        is_tanh ? nt_metax_gelu_tanh_bf16 : nt_metax_gelu_none_bf16,
+        is_tanh ? nt_metax_gelu_tanh_fp16 : nt_metax_gelu_none_fp16, input,
+        div_up(total, 2048), stream_,
+        {Arg{input.data(), {total}, {1}}, Arg{out.data(), {total}, {1}}});
   }
 };
 

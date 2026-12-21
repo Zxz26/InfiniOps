@@ -30,13 +30,9 @@ inline int64_t count(const Tensor& t) {
   return static_cast<int64_t>(t.numel());
 }
 
-inline uint64_t div_up(uint64_t n, uint64_t d) {
-  return (n + d - 1) / d;
-}
+inline uint64_t div_up(uint64_t n, uint64_t d) { return (n + d - 1) / d; }
 
-inline Arg flat(const Tensor& t) {
-  return {t.data(), {count(t)}, {1}};
-}
+inline Arg flat(const Tensor& t) { return {t.data(), {count(t)}, {1}}; }
 
 inline Arg matrix(const Tensor& t, int64_t m, int64_t n, int64_t pitch) {
   return {t.data(), {m, n}, {pitch, 1}};
@@ -68,7 +64,8 @@ inline void run(Kernel bf16, Kernel fp16, const Tensor& ref, uint64_t grid,
   for (const auto& arg : args) {
     views[idx++] = {arg.data, arg.sizes.data(), arg.strides.data()};
   }
-  (ref.dtype() == DataType::kBFloat16 ? bf16 : fp16)(views.data(), grid, stream);
+  (ref.dtype() == DataType::kBFloat16 ? bf16 : fp16)(views.data(), grid,
+                                                     stream);
 }
 
 // Persistent per-(CUcontext, stream) float workspace that grows on demand so

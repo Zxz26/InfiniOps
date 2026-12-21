@@ -38,22 +38,23 @@ def rope_app(
     token_idx = ntl.program_id(0) // num_heads
     position = ntl.load(positions.source.data_ptr() + token_idx)
     half_idx = ntl.arange(0, 64)
-    cos_val = ntl.load(
-        cos_sin_cache.source.data_ptr() + position * 128 + half_idx
-    ).to(ntl.float32)
+    cos_val = ntl.load(cos_sin_cache.source.data_ptr() + position * 128 + half_idx).to(
+        ntl.float32
+    )
     sin_val = ntl.load(
         cos_sin_cache.source.data_ptr() + position * 128 + half_idx + 64
     ).to(ntl.float32)
     x_first = first_half.to(ntl.float32)
     x_second = second_half.to(ntl.float32)
-    out_first = x_first * cos_val - x_second * sin_val
-    out_second = x_second * cos_val + x_first * sin_val
+    out_first = x_first * cos_val - x_second * sin_val  # noqa: F841
+    out_second = x_second * cos_val + x_first * sin_val  # noqa: F841
 
 
 def emit(out_dir, dtypes):
     """Export BF16/FP16 3D dynamic token-stride NeoX RoPE kernels (head_dim=128, w1)."""
     exported = []
     for nt_dtype, suffix in dtypes:
+
         def tensor3(dtype=nt_dtype):
             return nt.Tensor(3, dtype=dtype, other=0)
 

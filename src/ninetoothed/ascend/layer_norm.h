@@ -42,14 +42,13 @@ class Operator<LayerNorm, Device::Type::kAscend, 9> : public LayerNorm {
     const int64_t n = static_cast<int64_t>(out.size(-1));
     const int64_t m = static_cast<int64_t>(out.numel()) / n;
     const auto launch = (input.dtype() == DataType::kFloat16)
-        ? launch_nt_ascend_layer_norm_fp16
-        : launch_nt_ascend_layer_norm_bf16;
-    const int rc = launch(
-        reinterpret_cast<int64_t>(input.data()),
-        reinterpret_cast<int64_t>(weight.data()),
-        reinterpret_cast<int64_t>(bias->data()), eps,
-        reinterpret_cast<int64_t>(out.data()), m, n, n, 1, n, 1,
-        n, 1, m, n, n, 1, stream);
+                            ? launch_nt_ascend_layer_norm_fp16
+                            : launch_nt_ascend_layer_norm_bf16;
+    const int rc = launch(reinterpret_cast<int64_t>(input.data()),
+                          reinterpret_cast<int64_t>(weight.data()),
+                          reinterpret_cast<int64_t>(bias->data()), eps,
+                          reinterpret_cast<int64_t>(out.data()), m, n, n, 1, n,
+                          1, n, 1, m, n, n, 1, stream);
     if (rc != 0) {
       throw std::runtime_error("NineToothed Ascend `LayerNorm` launch failed");
     }

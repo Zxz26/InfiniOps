@@ -39,8 +39,7 @@ inline bool is_compatible(const Tensor& lhs, const Tensor& rhs) {
 }
 
 inline int64_t dim(const Tensor& tensor, int axis) {
-  const int resolved =
-      axis < 0 ? static_cast<int>(tensor.ndim()) + axis : axis;
+  const int resolved = axis < 0 ? static_cast<int>(tensor.ndim()) + axis : axis;
   return static_cast<int64_t>(tensor.size(resolved));
 }
 

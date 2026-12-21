@@ -45,8 +45,8 @@ class Operator<SiluAndMul, Device::Type::kHygon, 9> : public SiluAndMul {
     const Arg gate{base, {rows, hidden}, {2 * hidden, 1}};
     const Arg up{base + hidden * 2, {rows, hidden}, {2 * hidden, 1}};
     const Arg dst{out.data(), {rows, hidden}, {hidden, 1}};
-    const uint64_t grid_x =
-        static_cast<uint64_t>(rows) * ((static_cast<uint64_t>(hidden) + 4095) / 4096);
+    const uint64_t grid_x = static_cast<uint64_t>(rows) *
+                            ((static_cast<uint64_t>(hidden) + 4095) / 4096);
     launch_by_dtype(nt_hygon_silu_and_mul_bf16, nt_hygon_silu_and_mul_fp16,
                     input, grid_x, stream_, {gate, up, dst});
   }

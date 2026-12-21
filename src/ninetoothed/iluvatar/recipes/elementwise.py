@@ -7,11 +7,15 @@ import ninetoothed.language as ntl
 
 
 def flat_tiles(x, y, out):
-    return x.flatten().tile((2048,)), y.flatten().tile((2048,)), out.flatten().tile((2048,))
+    return (
+        x.flatten().tile((2048,)),
+        y.flatten().tile((2048,)),
+        out.flatten().tile((2048,)),
+    )
 
 
 def add_app(x, y, out):
-    out = x + y
+    out = x + y  # noqa: F841
 
 
 def gelu_layout(x, out):
@@ -20,7 +24,7 @@ def gelu_layout(x, out):
 
 def gelu_app(x, out):
     a = x.to(ntl.float32)
-    out = (a * 0.5) * (1.0 + ntl.erf(a * 0.7071067811865475))
+    out = (a * 0.5) * (1.0 + ntl.erf(a * 0.7071067811865475))  # noqa: F841
 
 
 def emit(out_dir, dtypes):

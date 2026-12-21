@@ -19,10 +19,13 @@ template <>
 struct CacheKeyBuilder<RotaryEmbedding> {
   template <typename... Args>
   detail::CacheKey operator()(const Config& config, const Tensor& positions,
-                              const Tensor& query, const std::optional<Tensor>& key,
-                              const Tensor& cos_sin_cache, const Args&... tail) const {
-    auto result = detail::CacheKey::Build(config.implementation_index(), positions,
-                                          query, key, cos_sin_cache, tail...);
+                              const Tensor& query,
+                              const std::optional<Tensor>& key,
+                              const Tensor& cos_sin_cache,
+                              const Args&... tail) const {
+    auto result =
+        detail::CacheKey::Build(config.implementation_index(), positions, query,
+                                key, cos_sin_cache, tail...);
     if (query.device().type() == Device::Type::kAscend) {
       result.AbsorbAlignment(cos_sin_cache, kAscendRotaryCacheAlignment);
     }
@@ -37,7 +40,8 @@ class Operator<RotaryEmbedding, Device::Type::kAscend, 9>
   using RotaryEmbedding::RotaryEmbedding;
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=512); other shapes fall back to native.
+  // Specialized for NeoX RoPE (head_size=128, tokens<=512); other shapes fall
+  // back to native.
   static bool supports(const Tensor positions, const Tensor query,
                        const std::optional<Tensor> key,
                        const Tensor cos_sin_cache, const int64_t head_size,
@@ -54,7 +58,8 @@ class Operator<RotaryEmbedding, Device::Type::kAscend, 9>
     }
     if (cos_sin_cache.ndim() != 2 || !cos_sin_cache.IsContiguous() ||
         reinterpret_cast<std::uintptr_t>(cos_sin_cache.data()) %
-                kAscendRotaryCacheAlignment != 0) {
+                kAscendRotaryCacheAlignment !=
+            0) {
       return false;
     }
     const int64_t rot_dim = static_cast<int64_t>(cos_sin_cache.size(1));
@@ -89,14 +94,15 @@ class Operator<RotaryEmbedding, Device::Type::kAscend, 9>
                             : launch_nt_ascend_rope_neox_bf16;
     const auto rotate = [&](const Tensor& tensor, int64_t heads,
                             int64_t token_stride, int64_t head_stride) {
-      const int status = launch(
-          reinterpret_cast<int64_t>(positions.data()),
-          reinterpret_cast<int64_t>(tensor.data()),
-          reinterpret_cast<int64_t>(cos_sin_cache.data()), num_tokens_, heads,
-          rot_dim_, token_stride, head_stride, rope_dim_offset, inverse,
-          static_cast<aclrtStream>(stream_));
+      const int status =
+          launch(reinterpret_cast<int64_t>(positions.data()),
+                 reinterpret_cast<int64_t>(tensor.data()),
+                 reinterpret_cast<int64_t>(cos_sin_cache.data()), num_tokens_,
+                 heads, rot_dim_, token_stride, head_stride, rope_dim_offset,
+                 inverse, static_cast<aclrtStream>(stream_));
       if (status != 0) {
-        throw std::runtime_error("NineToothed Ascend RotaryEmbedding launch failed");
+        throw std::runtime_error(
+            "NineToothed Ascend RotaryEmbedding launch failed");
       }
     };
     rotate(query, num_heads_, query_token_stride_, query_head_stride_);

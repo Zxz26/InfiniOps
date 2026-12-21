@@ -15,8 +15,8 @@ class Operator<Add, Device::Type::kIluvatar, 9> : public Add {
     using namespace iluvatar_nt;
     return alpha == 1.0 && x.ndim() > 0 && compatible(x, y) &&
            compatible(x, out) && x.shape() == out.shape() && vector(x, y) &&
-           dim(x, -1) % 16 == 0 && dim(x, -1) >= 1152 &&
-           count(x) >= 1179648 && count(x) <= 2147475456;
+           dim(x, -1) % 16 == 0 && dim(x, -1) >= 1152 && count(x) >= 1179648 &&
+           count(x) <= 2147475456;
   }
 
   static bool supports(Tensor x, Tensor y, Tensor out) {

@@ -43,7 +43,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
         "cache_seqlens");
   }
 
-  // Specialized for dense vision FA (16H x 72D) and paged decode (28Q/4KV, head_dim=128, page_size=256); other shapes fall back to native.
+  // Specialized for dense vision FA (16H x 72D) and paged decode (28Q/4KV,
+  // head_dim=128, page_size=256); other shapes fall back to native.
   static bool supports(const Config& config, const Tensor q, Tensor k_cache,
                        Tensor v_cache, const std::optional<Tensor> k,
                        const std::optional<Tensor> v,
@@ -77,7 +78,8 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
       return false;
     }
 
-    // Path 1: Split-KV paged LLM decode (arbitrary B >= 1, bound == 0 or >= 32).
+    // Path 1: Split-KV paged LLM decode (arbitrary B >= 1, bound == 0 or >=
+    // 32).
     if (block_table && cache_seqlens) {
       const int64_t bound =
           static_cast<int64_t>(FlashAttnWithKvcacheConfig::BoundFrom(config));
@@ -85,37 +87,36 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
              q.size(3) == 128 && k_cache.size(1) == 256 &&
              k_cache.size(2) == 4 && k_cache.size(3) == 128 &&
              k_cache.shape() == v_cache.shape() && q.stride(3) == 1 &&
-             q.stride(2) == 128 &&
-             (q.size(0) == 1 || q.stride(0) >= 3584) &&
+             q.stride(2) == 128 && (q.size(0) == 1 || q.stride(0) >= 3584) &&
              k_cache.IsContiguous() && v_cache.IsContiguous() &&
              block_table->IsContiguous() && cache_seqlens->IsContiguous() &&
              block_table->dtype() == DataType::kInt32 &&
-             cache_seqlens->dtype() == DataType::kInt32 &&
-             out.stride(3) == 1 && out.stride(2) == 128 &&
+             cache_seqlens->dtype() == DataType::kInt32 && out.stride(3) == 1 &&
+             out.stride(2) == 128 &&
              (out.size(0) == 1 || out.stride(0) == 3584) &&
              ((q.size(0) <= 4 && (bound == 0 || bound >= 64)) ||
-              (q.size(0) > 4 && (bound >= 128 ||
-                                 (bound == 0 && block_table->size(1) >= 2)))) &&
+              (q.size(0) > 4 &&
+               (bound >= 128 || (bound == 0 && block_table->size(1) >= 2)))) &&
              (bound == 0 ||
               static_cast<int64_t>(block_table->size(1)) * 256 >= bound) &&
              (!softmax_scale ||
               std::abs(*softmax_scale - 1.0 / std::sqrt(128.0)) < 1e-8);
     }
 
-    // Path 2: SigLIP dense non-causal vision attention (B >= 1, S >= 256, 16x72).
+    // Path 2: SigLIP dense non-causal vision attention (B >= 1, S >= 256,
+    // 16x72).
     if (block_table || cache_seqlens || causal) {
       return false;
     }
     return q.shape() == k_cache.shape() && q.shape() == v_cache.shape() &&
            q.shape() == out.shape() && q.size(0) >= 1 && q.size(1) >= 256 &&
-           q.size(2) == 16 && q.size(3) == 72 &&
-           q.stride(1) == 3456 && k_cache.stride(1) == 3456 &&
-           v_cache.stride(1) == 3456 &&
+           q.size(2) == 16 && q.size(3) == 72 && q.stride(1) == 3456 &&
+           k_cache.stride(1) == 3456 && v_cache.stride(1) == 3456 &&
            q.stride(0) == k_cache.stride(0) &&
-           q.stride(0) == v_cache.stride(0) &&
-           out.stride(1) == 1152 && out.IsContiguous() &&
-           has_vision_layout(q) && has_vision_layout(k_cache) &&
-           has_vision_layout(v_cache) && has_vision_layout(out) &&
+           q.stride(0) == v_cache.stride(0) && out.stride(1) == 1152 &&
+           out.IsContiguous() && has_vision_layout(q) &&
+           has_vision_layout(k_cache) && has_vision_layout(v_cache) &&
+           has_vision_layout(out) &&
            (!softmax_scale ||
             std::abs(*softmax_scale - 1.0 / std::sqrt(72.0)) < 1e-8);
   }
@@ -136,10 +137,9 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
     if (block_table) {
       const int64_t batch = dim(q, 0);
       const int64_t bound =
-          config_ptr_
-              ? static_cast<int64_t>(
-                    FlashAttnWithKvcacheConfig::BoundFrom(*config_ptr_))
-              : 0;
+          config_ptr_ ? static_cast<int64_t>(
+                            FlashAttnWithKvcacheConfig::BoundFrom(*config_ptr_))
+                      : 0;
       // Small batches saturate 56 MPs with S=16; large batches (B > 4) use S=4
       // (beats or ties S=16 through L=2048 with 4x smaller scratch).
       const bool use_s16 = (batch <= 4) && (bound == 0 || bound >= 512);
@@ -166,13 +166,12 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
       const KernelFn merge_fp16 = use_s16 ? nt_moore_decode_merge_s16_fp16
                                           : nt_moore_decode_merge_s4_fp16;
 
-      launch_by_dtype(split_bf16, split_fp16, q,
-                      static_cast<uint64_t>(programs), stream_,
-                      {ptr_slot(q), ptr_slot(k_cache), ptr_slot(v_cache),
-                       ptr_slot(*block_table), ptr_slot(*cache_seqlens),
-                       Arg{&table_pitch}, Arg{&q_pitch},
-                       Arg{partial, {programs, 7, 128}, {896, 128, 1}},
-                       Arg{stats, {programs, 7, 1}, {7, 1, 1}}});
+      launch_by_dtype(
+          split_bf16, split_fp16, q, static_cast<uint64_t>(programs), stream_,
+          {ptr_slot(q), ptr_slot(k_cache), ptr_slot(v_cache),
+           ptr_slot(*block_table), ptr_slot(*cache_seqlens), Arg{&table_pitch},
+           Arg{&q_pitch}, Arg{partial, {programs, 7, 128}, {896, 128, 1}},
+           Arg{stats, {programs, 7, 1}, {7, 1, 1}}});
 
       launch_by_dtype(merge_bf16, merge_fp16, q,
                       static_cast<uint64_t>(batch * 28), stream_,
@@ -192,14 +191,13 @@ class Operator<FlashAttnWithKvcache, Device::Type::kMoore, 9>
       return {tensor.data(), {batch, 16, seq_len, 72}, {0, 0, 0, 0}};
     };
 
-    launch_by_dtype(
-        nt_moore_vision_dense_bf16, nt_moore_vision_dense_fp16, q, grid,
-        stream_,
-        {dense_ptr(q), dense_ptr(k_cache), dense_ptr(v_cache), Arg{&seq_len},
-         Arg{&batch_stride},
-         Arg{out.data(),
-             {batch, 16, seq_len, 72},
-             {out.stride(0), 72, 1152, 1}}});
+    launch_by_dtype(nt_moore_vision_dense_bf16, nt_moore_vision_dense_fp16, q,
+                    grid, stream_,
+                    {dense_ptr(q), dense_ptr(k_cache), dense_ptr(v_cache),
+                     Arg{&seq_len}, Arg{&batch_stride},
+                     Arg{out.data(),
+                         {batch, 16, seq_len, 72},
+                         {out.stride(0), 72, 1152, 1}}});
   }
 
  private:

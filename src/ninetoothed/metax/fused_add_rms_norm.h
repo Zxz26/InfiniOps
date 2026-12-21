@@ -14,7 +14,8 @@ class Operator<FusedAddRmsNorm, Device::Type::kMetax, 9>
   using FusedAddRmsNorm::FusedAddRmsNorm;
   using FusedAddRmsNorm::operator();
 
-  // Specialized for div16 hidden widths <=4096; other shapes fall back to native.
+  // Specialized for div16 hidden widths <=4096; other shapes fall back to
+  // native.
   static bool supports(Tensor input, Tensor residual,
                        const std::optional<Tensor> weight, const float) {
     using namespace metax_nt;
@@ -43,11 +44,10 @@ class Operator<FusedAddRmsNorm, Device::Type::kMetax, 9>
     const Arg r_view{residual.data(), {rows, width}, {width, 1}};
     const Arg w_view{weight->data(), {rows, width}, {0, 1}};
 
-    launch_by_dtype(nt_metax_fused_add_rms_norm_bf16,
-                    nt_metax_fused_add_rms_norm_fp16, input,
-                    static_cast<uint64_t>(rows), stream_,
-                    {x_view, r_view, w_view, Arg{&width}, Arg{&eps}, x_view,
-                     r_view});
+    launch_by_dtype(
+        nt_metax_fused_add_rms_norm_bf16, nt_metax_fused_add_rms_norm_fp16,
+        input, static_cast<uint64_t>(rows), stream_,
+        {x_view, r_view, w_view, Arg{&width}, Arg{&eps}, x_view, r_view});
   }
 };
 

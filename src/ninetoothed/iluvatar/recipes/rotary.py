@@ -23,8 +23,8 @@ def rope_app(a, b, cache, pos, heads, out1, out2):
     s = ntl.load(cache.source.data_ptr() + p * 128 + j + 64).to(ntl.float32)
     x = a.to(ntl.float32)
     y = b.to(ntl.float32)
-    out1 = x * c - y * s
-    out2 = y * c + x * s
+    out1 = x * c - y * s  # noqa: F841
+    out2 = y * c + x * s  # noqa: F841
 
 
 def emit(out_dir, dtypes):
@@ -33,7 +33,7 @@ def emit(out_dir, dtypes):
     for nt_dtype, suffix in dtypes:
         tokens = nt.Tensor(1).shape[0]
         heads = nt.Tensor(1).shape[0]
-        t3 = lambda d: nt.Tensor(shape=(tokens, heads, 64), dtype=d, other=0)
+        t3 = lambda d: nt.Tensor(shape=(tokens, heads, 64), dtype=d, other=0)  # noqa: E731
         specs = [
             t3(nt_dtype),
             t3(nt_dtype),

@@ -81,8 +81,7 @@ constexpr bool IsNineToothedGpuDevice(Device::Type dev_type) {
   return dev_type == Device::Type::kNvidia ||
          dev_type == Device::Type::kHygon ||
          dev_type == Device::Type::kIluvatar ||
-         dev_type == Device::Type::kMetax ||
-         dev_type == Device::Type::kMoore;
+         dev_type == Device::Type::kMetax || dev_type == Device::Type::kMoore;
 #else
   (void)dev_type;
   return false;
@@ -132,8 +131,7 @@ struct CacheKey {
  private:
   void AbsorbAlignment(const Tensor& t) {
     if (IsNineToothedGpuDevice(t.device().type())) {
-      const bool aligned =
-          reinterpret_cast<std::uintptr_t>(t.data()) % 16 == 0;
+      const bool aligned = reinterpret_cast<std::uintptr_t>(t.data()) % 16 == 0;
       HashCombine(hash, aligned);
       HashCombine(scalar_hash, aligned);
     }
@@ -722,22 +720,27 @@ class Operator : public OperatorBase {
 #if defined(WITH_NINETOOTHED)
     return detail::ListContains(
                std::size_t{9},
-               typename ActiveImplementations<Key, Device::Type::kNvidia>::type{}) ||
+               typename ActiveImplementations<Key,
+                                              Device::Type::kNvidia>::type{}) ||
            detail::ListContains(
                std::size_t{9},
-               typename ActiveImplementations<Key, Device::Type::kHygon>::type{}) ||
+               typename ActiveImplementations<Key,
+                                              Device::Type::kHygon>::type{}) ||
+           detail::ListContains(std::size_t{9},
+                                typename ActiveImplementations<
+                                    Key, Device::Type::kIluvatar>::type{}) ||
            detail::ListContains(
                std::size_t{9},
-               typename ActiveImplementations<Key, Device::Type::kIluvatar>::type{}) ||
+               typename ActiveImplementations<Key,
+                                              Device::Type::kMetax>::type{}) ||
            detail::ListContains(
                std::size_t{9},
-               typename ActiveImplementations<Key, Device::Type::kMetax>::type{}) ||
+               typename ActiveImplementations<Key,
+                                              Device::Type::kMoore>::type{}) ||
            detail::ListContains(
                std::size_t{9},
-               typename ActiveImplementations<Key, Device::Type::kMoore>::type{}) ||
-           detail::ListContains(
-               std::size_t{9},
-               typename ActiveImplementations<Key, Device::Type::kAscend>::type{});
+               typename ActiveImplementations<Key,
+                                              Device::Type::kAscend>::type{});
 #else
     return false;
 #endif

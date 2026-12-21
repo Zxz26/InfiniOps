@@ -19,7 +19,8 @@ std::size_t WorkspaceSize(std::size_t numel) {
       nullptr, cub_workspace_size, static_cast<const T*>(nullptr),
       static_cast<cub::KeyValuePair<int, T>*>(nullptr),
       static_cast<int>(numel));
-  if (error != 0) throw std::runtime_error("CudaArgmax failed to query CUB workspace");
+  if (error != 0)
+    throw std::runtime_error("CudaArgmax failed to query CUB workspace");
 
   return Align256(sizeof(cub::KeyValuePair<int, T>)) + cub_workspace_size;
 }

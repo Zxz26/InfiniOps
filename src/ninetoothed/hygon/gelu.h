@@ -22,8 +22,7 @@ class Operator<Gelu, Device::Type::kHygon, 9> : public Gelu {
       return false;
     }
     const int64_t total = count(input);
-    return dim(input, -1) % 16 == 0 && total >= 131072 &&
-           total <= 2147475456;
+    return dim(input, -1) % 16 == 0 && total >= 131072 && total <= 2147475456;
   }
 
   void operator()(const Tensor input, const std::string,

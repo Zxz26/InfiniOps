@@ -43,15 +43,14 @@ class Operator<FusedAddRmsNorm, Device::Type::kAscend, 9>
     const int64_t n = static_cast<int64_t>(input.size(-1));
     const int64_t m = static_cast<int64_t>(input.numel()) / n;
     const auto launch = (input.dtype() == DataType::kFloat16)
-        ? launch_nt_ascend_fused_add_rms_norm_fp16
-        : launch_nt_ascend_fused_add_rms_norm_bf16;
-    const int rc = launch(
-        reinterpret_cast<int64_t>(input.data()),
-        reinterpret_cast<int64_t>(residual.data()),
-        reinterpret_cast<int64_t>(weight->data()), epsilon,
-        reinterpret_cast<int64_t>(residual.data()),
-        reinterpret_cast<int64_t>(input.data()), m, n, n, 1, m,
-        n, n, 1, n, 1, m, n, n, 1, m, n, n, 1, stream);
+                            ? launch_nt_ascend_fused_add_rms_norm_fp16
+                            : launch_nt_ascend_fused_add_rms_norm_bf16;
+    const int rc = launch(reinterpret_cast<int64_t>(input.data()),
+                          reinterpret_cast<int64_t>(residual.data()),
+                          reinterpret_cast<int64_t>(weight->data()), epsilon,
+                          reinterpret_cast<int64_t>(residual.data()),
+                          reinterpret_cast<int64_t>(input.data()), m, n, n, 1,
+                          m, n, n, 1, n, 1, m, n, n, 1, m, n, n, 1, stream);
     if (rc != 0) {
       throw std::runtime_error(
           "NineToothed Ascend `FusedAddRmsNorm` launch failed");

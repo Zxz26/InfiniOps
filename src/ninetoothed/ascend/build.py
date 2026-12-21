@@ -38,23 +38,47 @@ def _kernel_specs():
             silu = elementwise.silu_and_mul_fp16
         cases = (
             ("add_1d_unit", elementwise.arrange_1d_binary_unit, add_unit, (1, 1, 1)),
-            ("bias_add_2d_unit", elementwise.arrange_2d_bias_add_unit, add_unit, (2, 1, 2)),
+            (
+                "bias_add_2d_unit",
+                elementwise.arrange_2d_bias_add_unit,
+                add_unit,
+                (2, 1, 2),
+            ),
             ("add_1d", elementwise.arrange_1d_binary, add, (1, 1, 0, 1)),
             ("bias_add_2d", elementwise.arrange_2d_bias_add, add, (2, 1, 0, 2)),
             ("gelu_none", elementwise.arrange_1d_unary, gelu, (1, 1)),
             ("silu_and_mul", elementwise.arrange_silu_and_mul, silu, (2, 2, 2)),
-            ("rms_norm", normalization.arrange_rms_norm, normalization.rms_norm, (2, 1, 0, 2)),
-            ("fused_add_rms_norm", normalization.arrange_fused_add_rms_norm,
-             normalization.fused_add_rms_norm, (2, 2, 1, 0, 2, 2)),
-            ("layer_norm", normalization.arrange_layer_norm,
-             normalization.layer_norm, (2, 1, 1, 0, 2)),
+            (
+                "rms_norm",
+                normalization.arrange_rms_norm,
+                normalization.rms_norm,
+                (2, 1, 0, 2),
+            ),
+            (
+                "fused_add_rms_norm",
+                normalization.arrange_fused_add_rms_norm,
+                normalization.fused_add_rms_norm,
+                (2, 2, 1, 0, 2, 2),
+            ),
+            (
+                "layer_norm",
+                normalization.arrange_layer_norm,
+                normalization.layer_norm,
+                (2, 1, 1, 0, 2),
+            ),
             ("softmax", normalization.arrange_softmax, normalization.softmax, (2, 2)),
-            ("copy_strided_2d", attention.arrange_copy_strided_2d,
-             attention.copy_strided_2d, (2, 2)),
+            (
+                "copy_strided_2d",
+                attention.arrange_copy_strided_2d,
+                attention.copy_strided_2d,
+                (2, 2),
+            ),
         )
         for name, arrangement, application, ranks in cases:
-            tensors = tuple(Tensor(rank, dtype=dtype if rank else ninetoothed.float32)
-                            for rank in ranks)
+            tensors = tuple(
+                Tensor(rank, dtype=dtype if rank else ninetoothed.float32)
+                for rank in ranks
+            )
             yield f"nt_ascend_{name}_{tag}", arrangement, application, tensors
 
 
@@ -120,9 +144,13 @@ def _merge_ascendc_sources(sources: list[str]) -> tuple[str, list[str]]:
         kernel_sections.append(body)
 
         # Extract extern "C" int launch_*(...) prototype
-        lm = re.search(r'extern "C"\s+int\s+(launch_[A-Za-z0-9_]+\s*\([^)]*\))', body, flags=re.S)
+        lm = re.search(
+            r'extern "C"\s+int\s+(launch_[A-Za-z0-9_]+\s*\([^)]*\))', body, flags=re.S
+        )
         if not lm:
-            raise RuntimeError("Generated AscendC source missing extern C launch function")
+            raise RuntimeError(
+                "Generated AscendC source missing extern C launch function"
+            )
         sig = " ".join(lm.group(1).split())
         launch_decls.append(f'extern "C" int {sig};')
 
@@ -141,7 +169,9 @@ def _merge_ascendc_sources(sources: list[str]) -> tuple[str, list[str]]:
     return merged + "\n", launch_decls
 
 
-def _compile_ascendc_object(source_path: pathlib.Path, obj_path: pathlib.Path, arch: str) -> None:
+def _compile_ascendc_object(
+    source_path: pathlib.Path, obj_path: pathlib.Path, arch: str
+) -> None:
     ccec = find_ccec()
     home = _ascend_home_for(ccec)
     cmd = [
@@ -189,7 +219,9 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
         comp = DEFAULT_COMPILER.compile(req)
         src = next(iter(comp.artifact.sources.values()))
         if "nt_vpipe" not in src:
-            raise RuntimeError(f"NineToothed AscendC kernel `{app.__name__}` failed to vectorize!")
+            raise RuntimeError(
+                f"NineToothed AscendC kernel `{app.__name__}` failed to vectorize!"
+            )
         sources.append(src)
 
     merged_src, launch_decls = _merge_ascendc_sources(sources)
@@ -199,8 +231,11 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
         ("bf16", "bfloat16_t", "CAST_RINT"),
         ("fp16", "half", "CAST_NONE"),
     ):
-        kernel = (source.replace("@TAG@", tag).replace("@TYPE@", element)
-                  .replace("@ROUND@", round_mode))
+        kernel = (
+            source.replace("@TAG@", tag)
+            .replace("@TYPE@", element)
+            .replace("@ROUND@", round_mode)
+        )
         merged_src += "\n" + kernel
         declaration = re.search(r'extern "C" int launch_[^{}]+(?= \{)', kernel)
         launch_decls.append(" ".join(declaration[0].split()) + ";")

@@ -42,11 +42,11 @@ class Operator<SiluAndMul, Device::Type::kNvidia, 9> : public SiluAndMul {
     const int64_t rows = count(out) / half_width;
     const uint64_t grid =
         static_cast<uint64_t>(rows) * div_up(half_width, 2048);
-    launch_by_dtype(nt_nvidia_silu_and_mul_bf16, nt_nvidia_silu_and_mul_fp16,
-                    input, grid, stream_,
-                    {Arg{input.data(), {rows, half_width}, {0, 0}},
-                     Arg{&half_width},
-                     Arg{out.data(), {rows, half_width}, {half_width, 1}}});
+    launch_by_dtype(
+        nt_nvidia_silu_and_mul_bf16, nt_nvidia_silu_and_mul_fp16, input, grid,
+        stream_,
+        {Arg{input.data(), {rows, half_width}, {0, 0}}, Arg{&half_width},
+         Arg{out.data(), {rows, half_width}, {half_width, 1}}});
   }
 };
 

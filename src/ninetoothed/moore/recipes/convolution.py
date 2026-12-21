@@ -32,9 +32,7 @@ def _make_patch_tiles(patch_input, weight, out):
     weight_tiles.dtype = weight_tiles.dtype.squeeze(0)
 
     patch_tiles = (
-        patches.tile((BLOCK_K, BLOCK_N))
-        .tile((-1, 1))
-        .expand((result.shape[0], -1))
+        patches.tile((BLOCK_K, BLOCK_N)).tile((-1, 1)).expand((result.shape[0], -1))
     )
     patch_tiles.dtype = patch_tiles.dtype.squeeze(1)
     return patch_tiles, weight_tiles, result
@@ -76,6 +74,7 @@ def emit(out_dir, dtypes):
     """Export BF16/FP16 bias and plain 6D patch convolution kernels."""
     exported = []
     for nt_dtype, suffix in dtypes:
+
         def make_spec(ndim, dt=nt_dtype):
             return nt.Tensor(ndim, dtype=dt, other=0)
 

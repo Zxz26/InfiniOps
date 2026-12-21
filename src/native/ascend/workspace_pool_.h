@@ -68,7 +68,8 @@ class WorkspacePool {
 
     if (needed > arena->capacity) {
       if (capturing_) {
-        throw std::runtime_error("Ascend workspace must be grown before graph capture");
+        throw std::runtime_error(
+            "Ascend workspace must be grown before graph capture");
       }
       const auto new_capacity = NextCapacity(arena->capacity, needed);
       if (arena->buf != nullptr) {
@@ -78,8 +79,9 @@ class WorkspacePool {
       const auto status =
           aclrtMalloc(&new_buf, new_capacity, ACL_MEM_MALLOC_HUGE_FIRST);
       if (status != ACL_SUCCESS) {
-        throw std::runtime_error("Ascend workspace allocation failed with ACL status " +
-                                 std::to_string(status));
+        throw std::runtime_error(
+            "Ascend workspace allocation failed with ACL status " +
+            std::to_string(status));
       }
 
       // CANN RI graphs capture the raw workspace address. A graph may outlive

@@ -36,7 +36,8 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore>
         softmax_lse.has_value() || s_dmask.has_value() ||
         (alibi_slopes.has_value() && alibi_slopes_shape_.size() != 1)) {
       throw std::invalid_argument(
-          "Moore native FlashAttnVarlenFunc supports causal paged prefill only");
+          "Moore native FlashAttnVarlenFunc supports causal paged prefill "
+          "only");
     }
     if (q_shape_[2] != 64 && q_shape_[2] != 128) {
       throw std::invalid_argument(
@@ -45,7 +46,8 @@ class Operator<FlashAttnVarlenFunc, Device::Type::kMoore>
     if (max_seqlen_k >
         static_cast<int64_t>(block_table_shape_[1] * k_shape_[1])) {
       throw std::invalid_argument(
-          "Moore native FlashAttnVarlenFunc max_seqlen_k exceeds block_table capacity");
+          "Moore native FlashAttnVarlenFunc max_seqlen_k exceeds block_table "
+          "capacity");
     }
 
     MoorePagedFlashAttnVarlenParams params{};

@@ -485,12 +485,14 @@ def emit(out_dir, dtypes):
             _PAGED_PREFILL_TEMPLATE.format(ntl_dtype=ntl_dtype),
         )
         prefill_name = f"nt_moore_paged_prefill_{suffix}"
-        prefill_specs = [
-            _make_tensor((28, shared_dim, 128), dt)
-            for dt in (nt_dtype, nt_dtype, nt_dtype, nt.int32, nt.int32, nt.int32)
-        ] + [_make_tensor((), nt.int64) for _ in range(5)] + [
-            _make_tensor((28, shared_dim, 128), nt_dtype)
-        ]
+        prefill_specs = (
+            [
+                _make_tensor((28, shared_dim, 128), dt)
+                for dt in (nt_dtype, nt_dtype, nt_dtype, nt.int32, nt.int32, nt.int32)
+            ]
+            + [_make_tensor((), nt.int64) for _ in range(5)]
+            + [_make_tensor((28, shared_dim, 128), nt_dtype)]
+        )
         prefill_const_strides = {(i, axis): 0 for i in range(6) for axis in range(3)}
         prefill_const_strides[(11, 2)] = 1
         prefill_artifact = lower(

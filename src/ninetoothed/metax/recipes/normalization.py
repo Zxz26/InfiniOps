@@ -59,7 +59,9 @@ def layer_norm_app(src, weight, bias, width, eps, out):
     delta = values - mean[:, None]
     valid = ntl.arange(0, 4096) < width
     var = ntl.sum(ntl.where(valid, delta * delta, 0.0), axis=1) / width
-    out = delta * ntl.rsqrt(var + eps)[:, None] * weight.to(ntl.float32) + bias.to(ntl.float32)
+    out = delta * ntl.rsqrt(var + eps)[:, None] * weight.to(ntl.float32) + bias.to(  # noqa: F841
+        ntl.float32
+    )
 
 
 def _materialize_recipe(out_dir: Path, name: str, source: str):
@@ -155,7 +157,14 @@ def emit(out_dir, dtypes):
             block=BLOCK,
             num_warps=4,
             num_stages=1,
-            const_strides={(0, 1): 1, (1, 0): 0, (1, 1): 1, (2, 0): 0, (2, 1): 1, (5, 1): 1},
+            const_strides={
+                (0, 1): 1,
+                (1, 0): 0,
+                (1, 1): 1,
+                (2, 0): 0,
+                (2, 1): 1,
+                (5, 1): 1,
+            },
             aligned_inputs=(0, 1, 2, 5),
             divisible_by={
                 (0, "sizes", 1): 16,

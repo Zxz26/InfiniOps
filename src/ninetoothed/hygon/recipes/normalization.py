@@ -16,7 +16,7 @@ from ninetoothed.compiler import lower
 
 BLOCK = 4096
 
-_RMS_TEMPLATE = '''
+_RMS_TEMPLATE = """
 import ninetoothed.language as ntl
 
 
@@ -38,7 +38,7 @@ def rms_app(src, residual, weight, width, eps, out, summed):
     inv = ntl.rsqrt(ntl.sum(values * values, axis=1) / width + eps)
     out = values * inv[:, None] * weight.to(ntl.float32)
     summed = residual_sum
-'''
+"""
 
 
 def _materialize_recipe(out_dir: Path, name: str, source: str):

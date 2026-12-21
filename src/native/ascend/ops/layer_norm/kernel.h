@@ -64,13 +64,15 @@ class Operator<LayerNorm, Device::Type::kAscend> : public LayerNorm {
       throw std::runtime_error("LayerNorm: aclCreateIntArray failed");
     }
 
-    // Scratch buffers for meanOut and rstdOut (shape = [d0, ..., d_{r-2}, 1], FP32).
-    // CANN aclnnLayerNorm expects non-null mean/rstd output tensors with trailing dim 1.
+    // Scratch buffers for meanOut and rstdOut (shape = [d0, ..., d_{r-2}, 1],
+    // FP32). CANN aclnnLayerNorm expects non-null mean/rstd output tensors with
+    // trailing dim 1.
     stat_shape_.assign(input.shape().begin(), input.shape().end());
     stat_shape_.back() = 1;
     stat_strides_.resize(stat_shape_.size());
     int64_t stride = 1;
-    for (int64_t i = static_cast<int64_t>(stat_shape_.size()) - 1; i >= 0; --i) {
+    for (int64_t i = static_cast<int64_t>(stat_shape_.size()) - 1; i >= 0;
+         --i) {
       stat_strides_[i] = stride;
       stride *= stat_shape_[i];
     }
@@ -120,11 +122,11 @@ class Operator<LayerNorm, Device::Type::kAscend> : public LayerNorm {
     auto t_out = out_cache_.get(out.data());
 
     if (!executor_) {
-      CheckStatus(aclnnLayerNormGetWorkspaceSize(
-                      t_in, norm_shape_arr_, t_weight, t_bias,
-                      static_cast<double>(eps), t_out, mean_tensor_,
-                      rstd_tensor_, &ws_size_, &executor_),
-                  "aclnnLayerNormGetWorkspaceSize");
+      CheckStatus(
+          aclnnLayerNormGetWorkspaceSize(
+              t_in, norm_shape_arr_, t_weight, t_bias, static_cast<double>(eps),
+              t_out, mean_tensor_, rstd_tensor_, &ws_size_, &executor_),
+          "aclnnLayerNormGetWorkspaceSize");
       CheckStatus(aclSetAclOpExecutorRepeatable(executor_),
                   "aclnnLayerNorm aclSetAclOpExecutorRepeatable");
       ws_aligned_ = ((ws_size_ + 255) / 256) * 256;

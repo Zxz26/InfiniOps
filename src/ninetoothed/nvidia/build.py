@@ -13,13 +13,13 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-import ninetoothed as nt
-from ninetoothed.backends.emitters import ssa as nt_ssa
-from ninetoothed.backends.emitters import triton as nt_triton
-from ninetoothed.backends.materializers import nvidia_aot
-import triton
+import ninetoothed as nt  # noqa: E402
+from ninetoothed.backends.emitters import ssa as nt_ssa  # noqa: E402
+from ninetoothed.backends.emitters import triton as nt_triton  # noqa: E402
+from ninetoothed.backends.materializers import nvidia_aot  # noqa: E402
+import triton  # noqa: E402
 
-from recipes import convolution, elementwise
+from recipes import convolution, elementwise  # noqa: E402
 
 DTYPES = (
     (nt.bfloat16, "bf16"),
@@ -28,7 +28,9 @@ DTYPES = (
 
 
 def _toolchain_version():
-    cuda_root = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH") or "/usr/local/cuda"
+    cuda_root = (
+        os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH") or "/usr/local/cuda"
+    )
     nvcc_path = Path(cuda_root) / "bin" / "nvcc"
     nvcc_ver = ""
     if nvcc_path.exists():

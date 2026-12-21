@@ -15,7 +15,8 @@ class Operator<RotaryEmbedding, Device::Type::kMetax, 9>
   using RotaryEmbedding::RotaryEmbedding;
   using RotaryEmbedding::operator();
 
-  // Specialized for NeoX RoPE (head_size=128, tokens<=32); other shapes fall back to native.
+  // Specialized for NeoX RoPE (head_size=128, tokens<=32); other shapes fall
+  // back to native.
   static bool supports(const Tensor positions, Tensor query,
                        std::optional<Tensor> key, const Tensor cos_sin_cache,
                        const int64_t head_size, const bool is_neox,
@@ -25,12 +26,11 @@ class Operator<RotaryEmbedding, Device::Type::kMetax, 9>
         positions.dtype() != DataType::kInt64 || !positions.IsContiguous() ||
         positions.device().type() != Device::Type::kMetax ||
         cos_sin_cache.ndim() != 2 || dim(cos_sin_cache, 1) != 128 ||
-        !cos_sin_cache.IsContiguous() ||
-        !is_supported_dtype(query.dtype()) ||
+        !cos_sin_cache.IsContiguous() || !is_supported_dtype(query.dtype()) ||
         query.dtype() != cos_sin_cache.dtype() ||
         query.device() != positions.device() ||
-        cos_sin_cache.device() != positions.device() ||
-        !is_aligned_16(query) || !is_aligned_16(cos_sin_cache)) {
+        cos_sin_cache.device() != positions.device() || !is_aligned_16(query) ||
+        !is_aligned_16(cos_sin_cache)) {
       return false;
     }
 
@@ -40,7 +40,8 @@ class Operator<RotaryEmbedding, Device::Type::kMetax, 9>
     if (!parse_view(query, &tokens, &q_heads, &q_token_stride)) {
       return false;
     }
-    // Single-warp per head beats native for tokens <= 32 (Decode B=1..16 & I=32).
+    // Single-warp per head beats native for tokens <= 32 (Decode B=1..16 &
+    // I=32).
     if (tokens < 1 || tokens > 32 || tokens != dim(positions, 0) ||
         q_token_stride % 16 != 0) {
       return false;

@@ -15,8 +15,9 @@ from ninetoothed.compiler import lower
 import ninetoothed.language as ntl
 
 
-def rope_layout(first_half, second_half, cos_sin_cache, positions,
-                num_heads, out_first, out_second):
+def rope_layout(
+    first_half, second_half, cos_sin_cache, positions, num_heads, out_first, out_second
+):
     def tile_head(tensor):
         tiled = tensor.tile((1, 1, 64))
         tiled.dtype = tiled.dtype.squeeze((0, 1))
@@ -33,21 +34,22 @@ def rope_layout(first_half, second_half, cos_sin_cache, positions,
     )
 
 
-def rope_app(first_half, second_half, cos_sin_cache, positions,
-             num_heads, out_first, out_second):
+def rope_app(
+    first_half, second_half, cos_sin_cache, positions, num_heads, out_first, out_second
+):
     token_idx = ntl.program_id(0) // num_heads
     position = ntl.load(positions.source.data_ptr() + token_idx)
     half_idx = ntl.arange(0, 64)
-    cos_val = ntl.load(
-        cos_sin_cache.source.data_ptr() + position * 128 + half_idx
-    ).to(ntl.float32)
+    cos_val = ntl.load(cos_sin_cache.source.data_ptr() + position * 128 + half_idx).to(
+        ntl.float32
+    )
     sin_val = ntl.load(
         cos_sin_cache.source.data_ptr() + position * 128 + half_idx + 64
     ).to(ntl.float32)
     x_first = first_half.to(ntl.float32)
     x_second = second_half.to(ntl.float32)
-    out_first = x_first * cos_val - x_second * sin_val
-    out_second = x_second * cos_val + x_first * sin_val
+    out_first = x_first * cos_val - x_second * sin_val  # noqa: F841
+    out_second = x_second * cos_val + x_first * sin_val  # noqa: F841
 
 
 def emit(out_dir, dtypes):
@@ -57,6 +59,7 @@ def emit(out_dir, dtypes):
     heads_sym = nt.Tensor(1).shape[0]
 
     for nt_dtype, suffix in dtypes:
+
         def make_t3(dt):
             return nt.Tensor(shape=(tokens_sym, heads_sym, 64), dtype=dt, other=0)
 

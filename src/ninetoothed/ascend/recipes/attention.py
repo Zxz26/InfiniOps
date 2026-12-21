@@ -7,4 +7,4 @@ def arrange_copy_strided_2d(x, y):
 
 
 def copy_strided_2d(x, y):
-    y = x
+    y = x  # noqa: F841

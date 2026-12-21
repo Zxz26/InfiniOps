@@ -23,9 +23,9 @@ class Operator<Convolution, Device::Type::kMetax, 9> : public Convolution {
     using namespace metax_nt;
     if (transposed || groups != 1 || input.ndim() != 4 || weight.ndim() != 4 ||
         out.ndim() != 4 || stride.size() != 2 || padding.size() != 2 ||
-        dilation.size() != 2 || output_padding.size() != 2 ||
-        padding[0] != 0 || padding[1] != 0 || dilation[0] != 1 ||
-        dilation[1] != 1 || output_padding[0] != 0 || output_padding[1] != 0) {
+        dilation.size() != 2 || output_padding.size() != 2 || padding[0] != 0 ||
+        padding[1] != 0 || dilation[0] != 1 || dilation[1] != 1 ||
+        output_padding[0] != 0 || output_padding[1] != 0) {
       return false;
     }
     if (!is_compatible(input, weight) || !is_compatible(input, out) ||

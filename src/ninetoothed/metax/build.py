@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from recipes import attention, convolution, elementwise, normalization, rotary
+from recipes import attention, convolution, elementwise, normalization, rotary  # noqa: E402
 
 DTYPES = (
     (nt.bfloat16, "bf16"),
