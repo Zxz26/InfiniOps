@@ -1,0 +1,203 @@
+// ReshapeAndCacheFlash: copy strided K/V tokens [num_tokens, num_heads, head_size]
+// into paged K/V cache [num_blocks, block_size, num_heads, head_size] via
+// slot_mapping[num_tokens] (int64). Supports 48-core bulk slot prefetch,
+// consecutive-slot burst coalescing, and 2-stage ping-pong UB double buffering.
+extern "C" __global__ __aicore__ void nt_ascend_reshape_and_cache_flash_@TAG@_kernel(
+    GM_ADDR key_gm, GM_ADDR value_gm, GM_ADDR slot_mapping_gm,
+    GM_ADDR key_cache_gm, GM_ADDR value_cache_gm,
+    int64_t num_tokens, int64_t num_heads, int64_t head_size,
+    int64_t block_size, int64_t num_blocks,
+    int64_t key_token_stride, int64_t key_head_stride,
+    int64_t value_token_stride, int64_t value_head_stride,
+    int64_t kc_block_stride, int64_t kc_page_stride, int64_t kc_head_stride,
+    int64_t vc_block_stride, int64_t vc_page_stride, int64_t vc_head_stride) {
+  int64_t blk_idx = GetBlockIdx();
+  int64_t blk_num = GetBlockNum();
+  if (num_tokens <= 0 || num_heads <= 0 || head_size <= 0) return;
+
+  int64_t per = (num_tokens + blk_num - 1) / blk_num;
+  int64_t t_beg = blk_idx * per;
+  int64_t t_end = t_beg + per;
+  if (t_beg >= num_tokens) return;
+  if (t_end > num_tokens) t_end = num_tokens;
+
+  constexpr int32_t SLOT_CHUNK = 64;
+  constexpr int32_t STAGE_BYTES = 16384;
+
+  TPipe pipe;
+  TBuf<TPosition::VECCALC> buf_slots;
+  TBuf<TPosition::VECCALC> buf_k0;
+  TBuf<TPosition::VECCALC> buf_k1;
+  TBuf<TPosition::VECCALC> buf_v0;
+  TBuf<TPosition::VECCALC> buf_v1;
+  pipe.InitBuffer(buf_slots, SLOT_CHUNK * (int32_t)sizeof(int64_t));
+  pipe.InitBuffer(buf_k0, STAGE_BYTES);
+  pipe.InitBuffer(buf_k1, STAGE_BYTES);
+  pipe.InitBuffer(buf_v0, STAGE_BYTES);
+  pipe.InitBuffer(buf_v1, STAGE_BYTES);
+
+  LocalTensor<int64_t> ub_slots = buf_slots.Get<int64_t>();
+  LocalTensor<@TYPE@> ub_k[2] = {buf_k0.Get<@TYPE@>(), buf_k1.Get<@TYPE@>()};
+  LocalTensor<@TYPE@> ub_v[2] = {buf_v0.Get<@TYPE@>(), buf_v1.Get<@TYPE@>()};
+
+  GlobalTensor<@TYPE@> gt_k;
+  GlobalTensor<@TYPE@> gt_v;
+  GlobalTensor<int64_t> gt_slots;
+  GlobalTensor<@TYPE@> gt_kc;
+  GlobalTensor<@TYPE@> gt_vc;
+  gt_k.SetGlobalBuffer((__gm__ @TYPE@*)key_gm);
+  gt_v.SetGlobalBuffer((__gm__ @TYPE@*)value_gm);
+  gt_slots.SetGlobalBuffer((__gm__ int64_t*)slot_mapping_gm);
+  gt_kc.SetGlobalBuffer((__gm__ @TYPE@*)key_cache_gm);
+  gt_vc.SetGlobalBuffer((__gm__ @TYPE@*)value_cache_gm);
+
+  const int64_t total_slots = num_blocks * block_size;
+  const int64_t token_elems = num_heads * head_size;
+  const int64_t token_bytes = token_elems * 2;
+  const int64_t head_bytes = head_size * 2;
+
+  const bool fast_contig_heads =
+      (key_head_stride == head_size && value_head_stride == head_size &&
+       kc_head_stride == head_size && vc_head_stride == head_size &&
+       (token_bytes & 31) == 0 && token_bytes <= 8192 &&
+       (((uintptr_t)key_gm & 31) == 0) && (((uintptr_t)value_gm & 31) == 0) &&
+       (((uintptr_t)key_cache_gm & 31) == 0) &&
+       (((uintptr_t)value_cache_gm & 31) == 0) &&
+       ((key_token_stride & 15) == 0) && ((value_token_stride & 15) == 0) &&
+       ((kc_block_stride & 15) == 0) && ((kc_page_stride & 15) == 0) &&
+       ((vc_block_stride & 15) == 0) && ((vc_page_stride & 15) == 0));
+
+  const int64_t k_gap_blks = (key_token_stride - token_elems) / 16;
+  const int64_t v_gap_blks = (value_token_stride - token_elems) / 16;
+  const bool can_burst =
+      fast_contig_heads && kc_page_stride == token_elems &&
+      vc_page_stride == token_elems && k_gap_blks >= 0 && v_gap_blks >= 0 &&
+      k_gap_blks <= 65535 && v_gap_blks <= 65535;
+  const int32_t max_run =
+      can_burst ? (int32_t)((STAGE_BYTES / token_bytes) < 16
+                                ? (STAGE_BYTES / token_bytes)
+                                : 16)
+                : 1;
+  const uint16_t token_blks = (uint16_t)(token_bytes / 32);
+
+  bool in_flight[2] = {false, false};
+  int32_t stage = 0;
+
+  for (int64_t t_base = t_beg; t_base < t_end; t_base += SLOT_CHUNK) {
+    int32_t chunk = (int32_t)((t_end - t_base) < SLOT_CHUNK ? (t_end - t_base)
+                                                            : SLOT_CHUNK);
+    SetFlag<HardEvent::S_MTE2>(2);
+    WaitFlag<HardEvent::S_MTE2>(2);
+    DataCopyExtParams cp_slots{1, (uint32_t)(chunk * 8), 0, 0, 0};
+    DataCopyPadExtParams<int64_t> pad_slots{false, 0, 0, 0};
+    DataCopyPad(ub_slots, gt_slots[t_base], cp_slots, pad_slots);
+    SetFlag<HardEvent::MTE2_S>(2);
+    WaitFlag<HardEvent::MTE2_S>(2);
+
+    int32_t i = 0;
+    while (i < chunk) {
+      int64_t slot0 = ub_slots.GetValue(i);
+      if (slot0 < 0 || slot0 >= total_slots) {
+        ++i;
+        continue;
+      }
+      int64_t block0 = slot0 / block_size;
+      int64_t page0 = slot0 % block_size;
+      int64_t tok0 = t_base + i;
+
+      if (fast_contig_heads) {
+        int32_t run = 1;
+        if (can_burst && max_run > 1) {
+          while (i + run < chunk && run < max_run) {
+            int64_t sn = ub_slots.GetValue(i + run);
+            if (sn == slot0 + run && (page0 + run) < block_size) {
+              ++run;
+            } else {
+              break;
+            }
+          }
+        }
+        int32_t st = stage;
+        if (in_flight[st]) {
+          WaitFlag<HardEvent::MTE3_MTE2>(st);
+        }
+        int64_t k_src = tok0 * key_token_stride;
+        int64_t v_src = tok0 * value_token_stride;
+        int64_t kc_dst = block0 * kc_block_stride + page0 * kc_page_stride;
+        int64_t vc_dst = block0 * vc_block_stride + page0 * vc_page_stride;
+        if (run == 1) {
+          DataCopy(ub_k[st], gt_k[k_src], (uint32_t)token_elems);
+          DataCopy(ub_v[st], gt_v[v_src], (uint32_t)token_elems);
+        } else {
+          DataCopy(ub_k[st], gt_k[k_src],
+                   DataCopyParams((uint16_t)run, token_blks,
+                                  (uint16_t)k_gap_blks, 0));
+          DataCopy(ub_v[st], gt_v[v_src],
+                   DataCopyParams((uint16_t)run, token_blks,
+                                  (uint16_t)v_gap_blks, 0));
+        }
+        SetFlag<HardEvent::MTE2_MTE3>(st);
+        WaitFlag<HardEvent::MTE2_MTE3>(st);
+        DataCopy(gt_kc[kc_dst], ub_k[st], (uint32_t)(run * token_elems));
+        DataCopy(gt_vc[vc_dst], ub_v[st], (uint32_t)(run * token_elems));
+        SetFlag<HardEvent::MTE3_MTE2>(st);
+        in_flight[st] = true;
+        stage ^= 1;
+        i += run;
+      } else {
+        DataCopyExtParams cp_head{1, (uint32_t)head_bytes, 0, 0, 0};
+        DataCopyPadExtParams<@TYPE@> pad_head{false, 0, 0, (@TYPE@)0};
+        for (int64_t h = 0; h < num_heads; ++h) {
+          int32_t st = stage;
+          if (in_flight[st]) {
+            WaitFlag<HardEvent::MTE3_MTE2>(st);
+          }
+          int64_t k_src = tok0 * key_token_stride + h * key_head_stride;
+          int64_t v_src = tok0 * value_token_stride + h * value_head_stride;
+          int64_t kc_dst = block0 * kc_block_stride + page0 * kc_page_stride +
+                           h * kc_head_stride;
+          int64_t vc_dst = block0 * vc_block_stride + page0 * vc_page_stride +
+                           h * vc_head_stride;
+          DataCopyPad(ub_k[st], gt_k[k_src], cp_head, pad_head);
+          DataCopyPad(ub_v[st], gt_v[v_src], cp_head, pad_head);
+          SetFlag<HardEvent::MTE2_MTE3>(st);
+          WaitFlag<HardEvent::MTE2_MTE3>(st);
+          DataCopyPad(gt_kc[kc_dst], ub_k[st], cp_head);
+          DataCopyPad(gt_vc[vc_dst], ub_v[st], cp_head);
+          SetFlag<HardEvent::MTE3_MTE2>(st);
+          in_flight[st] = true;
+          stage ^= 1;
+        }
+        ++i;
+      }
+    }
+  }
+
+  for (int32_t s = 0; s < 2; ++s) {
+    if (in_flight[s]) {
+      WaitFlag<HardEvent::MTE3_MTE2>(s);
+    }
+  }
+}
+
+extern "C" int launch_nt_ascend_reshape_and_cache_flash_@TAG@(
+    int64_t key_ptr, int64_t value_ptr, int64_t slot_mapping_ptr,
+    int64_t key_cache_ptr, int64_t value_cache_ptr,
+    int64_t num_tokens, int64_t num_heads, int64_t head_size,
+    int64_t block_size, int64_t num_blocks,
+    int64_t key_token_stride, int64_t key_head_stride,
+    int64_t value_token_stride, int64_t value_head_stride,
+    int64_t kc_block_stride, int64_t kc_page_stride, int64_t kc_head_stride,
+    int64_t vc_block_stride, int64_t vc_page_stride, int64_t vc_head_stride,
+    aclrtStream nt_stream) {
+  if (num_tokens <= 0 || num_heads <= 0 || head_size <= 0) return 0;
+  uint32_t blocks = (uint32_t)(num_tokens > 48 ? 48 : num_tokens);
+  nt_ascend_reshape_and_cache_flash_@TAG@_kernel<<<blocks, nullptr, nt_stream>>>(
+      (GM_ADDR)(uintptr_t)key_ptr, (GM_ADDR)(uintptr_t)value_ptr,
+      (GM_ADDR)(uintptr_t)slot_mapping_ptr, (GM_ADDR)(uintptr_t)key_cache_ptr,
+      (GM_ADDR)(uintptr_t)value_cache_ptr, num_tokens, num_heads, head_size,
+      block_size, num_blocks, key_token_stride, key_head_stride,
+      value_token_stride, value_head_stride, kc_block_stride, kc_page_stride,
+      kc_head_stride, vc_block_stride, vc_page_stride, vc_head_stride);
+  return 0;
+}

@@ -250,21 +250,27 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
         sources.append(src)
 
     merged_src, launch_decls = _merge_ascendc_sources(sources)
-    template = pathlib.Path(__file__).with_name("recipes") / "rotary.ascendc.in"
-    source = template.read_text()
-
-    for tag, element, round_mode in (
-        ("bf16", "bfloat16_t", "CAST_RINT"),
-        ("fp16", "half", "CAST_NONE"),
+    recipes_dir = pathlib.Path(__file__).with_name("recipes")
+    for template_name in (
+        "rotary.ascendc.in",
+        "reshape_and_cache_flash.ascendc.in",
+        "paged_decode.ascendc.in",
     ):
-        kernel = (
-            source.replace("@TAG@", tag)
-            .replace("@TYPE@", element)
-            .replace("@ROUND@", round_mode)
-        )
-        merged_src += "\n" + kernel
-        declaration = re.search(r'extern "C" int launch_[^{}]+(?= \{)', kernel)
-        launch_decls.append(" ".join(declaration[0].split()) + ";")
+        source = (recipes_dir / template_name).read_text()
+        for tag, element, round_mode in (
+            ("bf16", "bfloat16_t", "CAST_RINT"),
+            ("fp16", "half", "CAST_NONE"),
+        ):
+            kernel = (
+                source.replace("@TAG@", tag)
+                .replace("@TYPE@", element)
+                .replace("@ROUND@", round_mode)
+            )
+            merged_src += "\n" + kernel
+            for declaration in re.finditer(
+                r'extern "C" int launch_[^{}]+(?= \{)', kernel
+            ):
+                launch_decls.append(" ".join(declaration[0].split()) + ";")
 
     ascendc_path = output_dir / "infini_ops_ninetoothed_ascend.ascendc"
     header_path = output_dir / "infini_ops_ninetoothed_ascend.h"
