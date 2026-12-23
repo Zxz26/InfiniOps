@@ -213,17 +213,31 @@ if(WITH_NINETOOTHED)
     set(INFINI_OPS_NINETOOTHED_INCLUDE_DIRS "${_ninetoothed_output_dir}")
     set(INFINI_OPS_NINETOOTHED_SOURCES)
 
-    if(WITH_NVIDIA)
-        set(_nvidia_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/nvidia")
-        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/nvidia_kernels.cpp")
-        add_custom_target(nvidia_ninetoothed_codegen
-            COMMAND "${_ninetoothed_python}" "${_nvidia_codegen}/build.py"
+    function(_add_ninetoothed_triton_aot_backend platform)
+        cmake_parse_arguments(PARSE_ARGV 1 _NT "SEPARATE_OBJECT" "" "")
+        set(_codegen_dir "${PROJECT_SOURCE_DIR}/src/ninetoothed/${platform}")
+        set(_kernel_cpp "${_ninetoothed_output_dir}/${platform}_kernels.cpp")
+        set(_kernel_hpp "${_ninetoothed_output_dir}/${platform}_kernels.hpp")
+        set(_aot_hpp "${_ninetoothed_output_dir}/${platform}_aot.hpp")
+        set(_common_aot_hpp "${_ninetoothed_output_dir}/_triton_aot.hpp")
+
+        add_custom_target(${platform}_ninetoothed_codegen
+            COMMAND "${_ninetoothed_python}" "${_codegen_dir}/build.py"
                     "${_ninetoothed_output_dir}"
-            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
-                       "${_ninetoothed_output_dir}/nvidia_kernels.hpp"
-                       "${_ninetoothed_output_dir}/nvidia_aot.hpp"
+            BYPRODUCTS "${_kernel_cpp}" "${_kernel_hpp}" "${_aot_hpp}"
+                       "${_common_aot_hpp}"
             VERBATIM)
-        add_dependencies(infiniops nvidia_ninetoothed_codegen)
+        add_dependencies(infiniops ${platform}_ninetoothed_codegen)
+
+        if(_NT_SEPARATE_OBJECT)
+            set_source_files_properties("${_kernel_cpp}" PROPERTIES GENERATED TRUE)
+        else()
+            set(INFINI_OPS_NINETOOTHED_SOURCES "${_kernel_cpp}" PARENT_SCOPE)
+        endif()
+    endfunction()
+
+    if(WITH_NVIDIA)
+        _add_ninetoothed_triton_aot_backend(nvidia)
     elseif(WITH_HYGON)
         if(DEFINED DTK_ROOT AND NOT "${DTK_ROOT}" STREQUAL "")
             set(_hygon_dtk_root "${DTK_ROOT}")
@@ -233,17 +247,8 @@ if(WITH_NINETOOTHED)
             set(_hygon_dtk_root "/opt/dtk")
         endif()
 
-        set(_hygon_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/hygon")
+        _add_ninetoothed_triton_aot_backend(hygon SEPARATE_OBJECT)
         set(_hygon_nt_source "${_ninetoothed_output_dir}/hygon_kernels.cpp")
-        set_source_files_properties("${_hygon_nt_source}" PROPERTIES GENERATED TRUE)
-
-        add_custom_target(hygon_ninetoothed_codegen
-            COMMAND "${_ninetoothed_python}" "${_hygon_codegen}/build.py"
-                    "${_ninetoothed_output_dir}"
-            BYPRODUCTS "${_hygon_nt_source}"
-                       "${_ninetoothed_output_dir}/hygon_kernels.hpp"
-                       "${_ninetoothed_output_dir}/hygon_aot.hpp"
-            VERBATIM)
 
         # Compile hygon_kernels.cpp in its own C++ object target without DTK's
         # CUDA compatibility headers to avoid float2/double2 collisions with HIP.
@@ -255,6 +260,7 @@ if(WITH_NINETOOTHED)
             POSITION_INDEPENDENT_CODE ON)
         target_compile_definitions(infini_ops_hygon_nt PRIVATE __HIP_PLATFORM_AMD__)
         target_include_directories(infini_ops_hygon_nt PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}"
             "${_ninetoothed_output_dir}"
             "${_hygon_dtk_root}/include"
             "${_hygon_dtk_root}/hip/include")
@@ -265,45 +271,17 @@ if(WITH_NINETOOTHED)
                   "${_hygon_dtk_root}/lib64"
             REQUIRED)
 
-        add_dependencies(infiniops hygon_ninetoothed_codegen)
         target_sources(infiniops PRIVATE $<TARGET_OBJECTS:infini_ops_hygon_nt>)
         target_link_libraries(infiniops PRIVATE "${_hygon_amdhip64_lib}")
     elseif(WITH_ILUVATAR)
-        set(_iluvatar_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/iluvatar")
-        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/iluvatar_kernels.cpp")
-        add_custom_target(iluvatar_ninetoothed_codegen
-            COMMAND "${_ninetoothed_python}" "${_iluvatar_codegen}/build.py"
-                    "${_ninetoothed_output_dir}"
-            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
-                       "${_ninetoothed_output_dir}/iluvatar_kernels.hpp"
-                       "${_ninetoothed_output_dir}/iluvatar_aot.hpp"
-            VERBATIM)
-        add_dependencies(infiniops iluvatar_ninetoothed_codegen)
+        _add_ninetoothed_triton_aot_backend(iluvatar)
         target_include_directories(infiniops PRIVATE "$ENV{CUDA_HOME}/include")
         find_library(ILUVATAR_DRIVER cuda HINTS "$ENV{CUDA_HOME}/lib64" REQUIRED)
         target_link_libraries(infiniops PRIVATE "${ILUVATAR_DRIVER}")
     elseif(WITH_METAX)
-        set(_metax_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/metax")
-        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/metax_kernels.cpp")
-        add_custom_target(metax_ninetoothed_codegen
-            COMMAND "${_ninetoothed_python}" "${_metax_codegen}/build.py"
-                    "${_ninetoothed_output_dir}"
-            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
-                       "${_ninetoothed_output_dir}/metax_kernels.hpp"
-                       "${_ninetoothed_output_dir}/metax_aot.hpp"
-            VERBATIM)
-        add_dependencies(infiniops metax_ninetoothed_codegen)
+        _add_ninetoothed_triton_aot_backend(metax)
     elseif(WITH_MOORE)
-        set(_moore_codegen "${PROJECT_SOURCE_DIR}/src/ninetoothed/moore")
-        set(INFINI_OPS_NINETOOTHED_SOURCES "${_ninetoothed_output_dir}/moore_kernels.cpp")
-        add_custom_target(moore_ninetoothed_codegen
-            COMMAND "${_ninetoothed_python}" "${_moore_codegen}/build.py"
-                    "${_ninetoothed_output_dir}"
-            BYPRODUCTS "${INFINI_OPS_NINETOOTHED_SOURCES}"
-                       "${_ninetoothed_output_dir}/moore_kernels.hpp"
-                       "${_ninetoothed_output_dir}/moore_aot.hpp"
-            VERBATIM)
-        add_dependencies(infiniops moore_ninetoothed_codegen)
+        _add_ninetoothed_triton_aot_backend(moore)
     elseif(WITH_ASCEND)
         set(NINETOOTHED_ASCEND_ARCH "dav-c220-vec" CACHE STRING "NineToothed AscendC target")
         set(_ninetoothed_generator_args
