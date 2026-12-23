@@ -1,195 +1,157 @@
-"""Generate the single-TU NineToothed MUSA kernel library with SHA-256 caching."""
+"""Generate the single-TU NineToothed Moore Threads MUSA kernel library."""
 
-import argparse
-import hashlib
-import importlib.metadata
-import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
-import tempfile
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+from ninetoothed.backends.materializers import moore_aot
 
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+_SCRATCH_BACKEND_CPP = """
+struct ScratchBackend {
+  using ContextKey = MUcontext;
 
-import ninetoothed as nt  # noqa: E402
-from ninetoothed.backends.emitters import ssa as nt_ssa  # noqa: E402
-from ninetoothed.backends.emitters import triton as nt_triton  # noqa: E402
-from ninetoothed.backends.materializers import moore_aot  # noqa: E402
-import triton  # noqa: E402
+  static ContextKey current_context() {
+    MUcontext ctx = nullptr;
+    check(muCtxGetCurrent(&ctx), "muCtxGetCurrent");
+    if (!ctx) {
+      check(musaFree(0), "init primary context");
+      check(muCtxGetCurrent(&ctx), "muCtxGetCurrent");
+    }
+    return ctx;
+  }
 
-from recipes import attention, convolution, elementwise, rotary  # noqa: E402
+  static void sync_stream(void* stream) {
+    check(musaStreamSynchronize(static_cast<musaStream_t>(stream)),
+          "musaStreamSynchronize");
+  }
 
-DTYPES = (
-    (nt.bfloat16, "bf16"),
-    (nt.float16, "fp16"),
+  static void* allocate(std::size_t bytes) {
+    void* ptr = nullptr;
+    check(musaMalloc(&ptr, bytes), "musaMalloc");
+    return ptr;
+  }
+
+  static void deallocate(void* ptr) {
+    check(musaFree(ptr), "musaFree");
+  }
+
+  static void deallocate_nothrow(ContextKey ctx, void* ptr) noexcept {
+    if (muCtxPushCurrent(ctx) == MUSA_SUCCESS) {
+      (void)musaFree(ptr);
+      MUcontext popped = nullptr;
+      (void)muCtxPopCurrent(&popped);
+    }
+  }
+};
+"""
+
+OP_CONFIGS = (
+    (
+        "convolution",
+        {
+            "block_m": 128,
+            "block_n": 64,
+            "block_k": 32,
+            "num_warps": 4,
+            "num_stages": 2,
+            "en_wmma": True,
+        },
+    ),
+    (
+        "add",
+        {
+            "broadcast_mode": "ptr_2d",
+            "broadcast_block": 2048,
+            "broadcast_warps": 1,
+            "broadcast_stages": 1,
+            "residual_block": 4096,
+            "residual_warps": 4,
+            "residual_stages": 1,
+            "en_wmma": False,
+        },
+    ),
+    (
+        "gelu",
+        {
+            "block": 2048,
+            "num_warps": 4,
+            "num_stages": 1,
+            "en_wmma": False,
+        },
+    ),
+    (
+        "silu_and_mul",
+        {
+            "mode": "ptr_2d",
+            "block": 2048,
+            "num_warps": 1,
+            "num_stages": 1,
+            "en_wmma": False,
+        },
+    ),
+    (
+        "rotary_embedding",
+        {
+            "name_stem": "rope_neox128",
+            "num_warps": 1,
+            "num_stages": 1,
+            "shared_shape_symbols": True,
+            "zero_aux_strides": True,
+            "use_aligned_inputs": True,
+            "constexpr_head_stride": True,
+            "divisible_strides": False,
+            "en_wmma": False,
+        },
+    ),
+    (
+        "flash_attn_with_kvcache",
+        {
+            "schedule": "strided",
+            "kv_heads_list": (4,),
+            "split_configs": ((4, 1), (16, 1)),
+            "merge_warps": 1,
+            "split_extra_export_kwargs": {"en_wmma": True},
+            "merge_extra_export_kwargs": {"en_wmma": False},
+            "vision_variant": "wmma_128",
+            "vision_warps": 4,
+            "vision_stages": 1,
+            "vision_extra_export_kwargs": {"en_wmma": True},
+        },
+    ),
+    (
+        "flash_attn_varlen_func",
+        {
+            "kv_heads_list": (4,),
+            "q_tile": 128,
+            "kv_tile": 32,
+            "num_warps": 4,
+            "num_stages": 2,
+            "zero_input_strides": True,
+            "name_template": "{prefix}_paged_prefill_{suffix}",
+            "extra_export_kwargs": {"en_wmma": True},
+        },
+    ),
 )
 
 
-def _toolchain_version() -> dict:
-    musa_root = (
-        os.environ.get("MUSA_ROOT")
-        or os.environ.get("MUSA_HOME")
-        or os.environ.get("MUSA_PATH")
-        or "/usr/local/musa"
+def main(argv: list[str]) -> None:
+    if len(argv) != 2:
+        raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
+
+    nt_root = Path(__file__).resolve().parent.parent
+    if str(nt_root) not in sys.path:
+        sys.path.insert(0, str(nt_root))
+    from triton_builder import build_platform
+
+    build_platform(
+        Path(argv[1]),
+        platform="moore",
+        aot_module=moore_aot,
+        exporter=moore_aot.export_moore,
+        op_configs=OP_CONFIGS,
+        build_script=Path(__file__),
+        scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
     )
-    mcc_path = Path(musa_root) / "bin" / "mcc"
-    mcc_ver = ""
-
-    if mcc_path.exists():
-        try:
-            mcc_ver = subprocess.check_output(
-                [str(mcc_path), "--version"], text=True, stderr=subprocess.STDOUT
-            ).strip()
-        except OSError:
-            mcc_ver = "unknown"
-
-    target = triton.runtime.driver.active.get_current_target()
-
-    return {
-        "ninetoothed": (
-            getattr(nt, "__version__", None)
-            or importlib.metadata.version("ninetoothed")
-        ),
-        "triton": getattr(triton, "__version__", "unknown"),
-        "target": f"{target.backend}/{target.arch}/w{target.warp_size}",
-        "mcc": mcc_ver,
-    }
-
-
-def _compute_fingerprint(toolchain: dict) -> str:
-    digest = hashlib.sha256()
-    digest.update(json.dumps(toolchain, sort_keys=True).encode("utf-8"))
-
-    watched = [
-        *sorted(SCRIPT_DIR.glob("*.py")),
-        *sorted((SCRIPT_DIR / "recipes").glob("*.py")),
-        Path(moore_aot.__file__),
-        Path(moore_aot.__file__).with_suffix(".hpp"),
-        Path(nt_triton.__file__),
-        Path(nt_ssa.__file__),
-    ]
-
-    for path in watched:
-        digest.update(path.name.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
-def generate(output_dir: Path) -> None:
-    """Compile and emit moore_kernels.{hpp,cpp} atomically on cache miss."""
-    output_dir = output_dir.resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    toolchain = _toolchain_version()
-    fingerprint = _compute_fingerprint(toolchain)
-    artifacts = ("moore_kernels.cpp", "moore_kernels.hpp", "moore_aot.hpp")
-    stamp_path = output_dir / "stamp.json"
-
-    if stamp_path.exists() and all((output_dir / name).exists() for name in artifacts):
-        try:
-            cached = json.loads(stamp_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            cached = {}
-
-        if cached.get("fingerprint") == fingerprint and cached.get("kernels"):
-            print(
-                f"[moore-nt] cache hit ({fingerprint[:12]}), skipping codegen",
-                flush=True,
-            )
-
-            return
-
-    with tempfile.TemporaryDirectory(dir=output_dir) as tmp_str:
-        tmp = Path(tmp_str)
-        kernel_names = []
-
-        for module in (convolution, attention, elementwise, rotary):
-            kernel_names.extend(module.emit(tmp, DTYPES))
-
-        if not kernel_names:
-            raise RuntimeError("Moore NineToothed codegen produced zero kernels.")
-
-        declarations = []
-        definitions = []
-
-        for name in kernel_names:
-            inc = tmp / f"{name}.inc"
-
-            if not inc.exists():
-                raise FileNotFoundError(f"Missing generated kernel unit: `{inc}`.")
-
-            declarations.append(
-                f"void {name}(const View* views, uint64_t grid, void* stream);"
-            )
-            definitions.append(inc.read_text(encoding="utf-8"))
-
-        shutil.copy2(
-            Path(moore_aot.__file__).with_suffix(".hpp"), tmp / "moore_aot.hpp"
-        )
-        (tmp / "moore_kernels.hpp").write_text(
-            "\n".join(
-                [
-                    "#pragma once",
-                    "",
-                    '#include "moore_aot.hpp"',
-                    "",
-                    "namespace ninetoothed::moore {",
-                    "",
-                    *declarations,
-                    "",
-                    "}  // namespace ninetoothed::moore",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        (tmp / "moore_kernels.cpp").write_text(
-            "\n".join(
-                [
-                    '#include "moore_kernels.hpp"',
-                    "",
-                    "namespace ninetoothed::moore {",
-                    *definitions,
-                    "}  // namespace ninetoothed::moore",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        (tmp / "stamp.json").write_text(
-            json.dumps(
-                {
-                    "fingerprint": fingerprint,
-                    "toolchain": toolchain,
-                    "kernels": kernel_names,
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-
-        for name in (*artifacts, "stamp.json"):
-            os.replace(tmp / name, output_dir / name)
-
-    print(
-        f"[moore-nt] generated {len(kernel_names)} kernels ({fingerprint[:12]})",
-        flush=True,
-    )
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output_dir", type=Path)
-    generate(parser.parse_args().output_dir)
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv)

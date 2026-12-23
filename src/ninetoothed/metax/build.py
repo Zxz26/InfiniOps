@@ -1,153 +1,149 @@
-"""Generate the single-TU NineToothed MetaX MACA kernel library with SHA-256 caching."""
+"""Generate the single-TU NineToothed MetaX MACA kernel library."""
 
-import hashlib
-import importlib.metadata
-import json
 from pathlib import Path
-import shutil
 import sys
 
-import ninetoothed as nt
 from ninetoothed.backends.materializers import metax_aot
 
-HERE = Path(__file__).resolve().parent
+_SCRATCH_BACKEND_CPP = """
+struct ScratchBackend {
+  using ContextKey = int;
 
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+  static ContextKey current_context() {
+    int device = 0;
+    check(mcGetDevice(&device), "mcGetDevice");
+    return device;
+  }
 
-from recipes import attention, convolution, elementwise, normalization, rotary  # noqa: E402
+  static void sync_stream(void* stream) {
+    check(mcStreamSynchronize(static_cast<mcStream_t>(stream)),
+          "mcStreamSynchronize");
+  }
 
-DTYPES = (
-    (nt.bfloat16, "bf16"),
-    (nt.float16, "fp16"),
+  static void* allocate(std::size_t bytes) {
+    void* ptr = nullptr;
+    check(mcMalloc(&ptr, bytes), "mcMalloc");
+    return ptr;
+  }
+
+  static void deallocate(void* ptr) {
+    check(mcFree(ptr), "mcFree");
+  }
+
+  static void deallocate_nothrow(ContextKey dev, void* ptr) noexcept {
+    int prev = 0;
+    const bool restored = (mcGetDevice(&prev) == mcSuccess);
+    if (mcSetDevice(dev) == mcSuccess) {
+      (void)mcFree(ptr);
+    }
+    if (restored) {
+      (void)mcSetDevice(prev);
+    }
+  }
+};
+"""
+
+OP_CONFIGS = (
+    (
+        "convolution",
+        {
+            "block_m": 64,
+            "block_n": 64,
+            "block_k": 16,
+            "num_warps": 4,
+            "num_stages": 2,
+        },
+    ),
+    (
+        "flash_attn_with_kvcache",
+        {
+            "schedule": "strided",
+            "kv_heads_list": (4,),
+            "split_configs": ((4, 2), (16, 2)),
+            "merge_warps": 2,
+            "split_aligned": (0, 1, 2, 7, 8),
+            "merge_aligned": (0, 1, 2),
+        },
+    ),
+    (
+        "add",
+        {
+            "broadcast_mode": "tile_2d",
+            "broadcast_block": 2048,
+            "broadcast_warps": 4,
+            "broadcast_stages": 1,
+            "residual_block": 2048,
+            "residual_warps": 4,
+            "residual_stages": 1,
+        },
+    ),
+    (
+        "gelu",
+        {
+            "block": 2048,
+            "num_warps": 4,
+            "num_stages": 1,
+            "include_tanh": True,
+        },
+    ),
+    (
+        "silu_and_mul",
+        {
+            "mode": "tile_2d",
+            "block": 2048,
+            "num_warps": 4,
+            "num_stages": 1,
+        },
+    ),
+    (
+        "fused_add_rms_norm",
+        {
+            "num_warps": 4,
+            "num_stages": 1,
+        },
+    ),
+    (
+        "layer_norm",
+        {
+            "name_stem": "layer_norm",
+            "num_warps": 4,
+            "num_stages": 1,
+            "use_divisible": True,
+        },
+    ),
+    (
+        "rotary_embedding",
+        {
+            "name_stem": "rope_neox_128",
+            "num_warps": 1,
+            "num_stages": 1,
+            "shared_shape_symbols": False,
+            "zero_aux_strides": True,
+            "use_aligned_inputs": True,
+            "constexpr_head_stride": False,
+            "divisible_strides": True,
+        },
+    ),
 )
 
 
-def _source_fingerprint():
-    """Hash all recipe/materializer sources and toolchain versions for cache invalidation."""
-    import triton
-
-    hasher = hashlib.sha256()
-    watched = [
-        HERE / "build.py",
-        Path(metax_aot.__file__).resolve(),
-        Path(metax_aot.__file__).resolve().with_suffix(".hpp"),
-        *sorted((HERE / "recipes").glob("*.py")),
-    ]
-
-    for path in watched:
-        hasher.update(path.name.encode("utf-8"))
-        hasher.update(path.read_bytes())
-
-    target = triton.runtime.driver.active.get_current_target()
-    meta = {
-        "ninetoothed": importlib.metadata.version("ninetoothed"),
-        "triton": triton.__version__,
-        "target": str(target),
-    }
-    hasher.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
-
-    return hasher.hexdigest()
-
-
-def _emit_wrapper_files(out_dir: Path, kernel_names: list[str]):
-    """Write metax_aot.hpp, header-isolated metax_kernels.hpp, and metax_kernels.cpp."""
-    aot_header = Path(metax_aot.__file__).resolve().with_suffix(".hpp")
-    shutil.copy2(aot_header, out_dir / "metax_aot.hpp")
-
-    decls = "\n".join(
-        f"void {name}(const View* views, uint64_t grid, void* stream);"
-        for name in kernel_names
-    )
-    hpp = (
-        "#pragma once\n\n"
-        "#include <cstddef>\n"
-        "#include <cstdint>\n\n"
-        "namespace ninetoothed::metax {\n\n"
-        "struct View {\n"
-        "  const void* data;\n"
-        "  const int64_t* sizes;\n"
-        "  const int64_t* strides;\n"
-        "};\n\n"
-        "float* paged_decode_scratch(void* stream, std::size_t needed_floats);\n\n"
-        f"{decls}\n\n"
-        "}  // namespace ninetoothed::metax\n"
-    )
-    (out_dir / "metax_kernels.hpp").write_text(hpp, encoding="utf-8")
-
-    includes = "\n".join(f'#include "{name}.inc"' for name in kernel_names)
-    cpp = (
-        '#include "metax_aot.hpp"\n\n'
-        "#include <map>\n"
-        "#include <mutex>\n"
-        "#include <utility>\n\n"
-        "namespace ninetoothed::metax {\n\n"
-        "float* paged_decode_scratch(void* stream, std::size_t needed_floats) {\n"
-        "  struct Buffer {\n"
-        "    float* ptr = nullptr;\n"
-        "    std::size_t capacity = 0;\n"
-        "  };\n"
-        "  static std::mutex mutex;\n"
-        "  static std::map<std::pair<int, void*>, Buffer> pool;\n"
-        "  int device = 0;\n"
-        '  check(mcGetDevice(&device), "mcGetDevice");\n'
-        "  std::lock_guard<std::mutex> guard(mutex);\n"
-        "  Buffer& buf = pool[{device, stream}];\n"
-        "  if (buf.capacity < needed_floats) {\n"
-        "    if (buf.ptr != nullptr) {\n"
-        "      check(mcStreamSynchronize(static_cast<mcStream_t>(stream)),\n"
-        '            "mcStreamSynchronize");\n'
-        '      check(mcFree(buf.ptr), "mcFree");\n'
-        "      buf.ptr = nullptr;\n"
-        "      buf.capacity = 0;\n"
-        "    }\n"
-        "    void* fresh = nullptr;\n"
-        "    check(mcMalloc(&fresh, needed_floats * sizeof(float)),\n"
-        '          "mcMalloc");\n'
-        "    buf.ptr = static_cast<float*>(fresh);\n"
-        "    buf.capacity = needed_floats;\n"
-        "  }\n"
-        "  return buf.ptr;\n"
-        "}\n\n"
-        f"{includes}\n\n"
-        "}  // namespace ninetoothed::metax\n"
-    )
-    (out_dir / "metax_kernels.cpp").write_text(cpp, encoding="utf-8")
-
-
-def main(argv):
+def main(argv: list[str]) -> None:
     if len(argv) != 2:
         raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
 
-    out_dir = Path(argv[1]).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    nt_root = Path(__file__).resolve().parent.parent
+    if str(nt_root) not in sys.path:
+        sys.path.insert(0, str(nt_root))
+    from triton_builder import build_platform
 
-    stamp_path = out_dir / ".metax_nt_stamp.json"
-    fingerprint = _source_fingerprint()
-
-    if stamp_path.exists():
-        cached = json.loads(stamp_path.read_text(encoding="utf-8"))
-        names = cached.get("kernels", [])
-
-        if (
-            cached.get("fingerprint") == fingerprint
-            and names
-            and (out_dir / "metax_kernels.hpp").exists()
-            and (out_dir / "metax_kernels.cpp").exists()
-            and (out_dir / "metax_aot.hpp").exists()
-            and all((out_dir / f"{name}.inc").exists() for name in names)
-        ):
-            return
-
-    kernel_names = []
-
-    for mod in (convolution, attention, elementwise, normalization, rotary):
-        kernel_names.extend(mod.emit(out_dir, DTYPES))
-
-    _emit_wrapper_files(out_dir, kernel_names)
-    stamp_path.write_text(
-        json.dumps({"fingerprint": fingerprint, "kernels": kernel_names}, indent=2),
-        encoding="utf-8",
+    build_platform(
+        Path(argv[1]),
+        platform="metax",
+        aot_module=metax_aot,
+        exporter=metax_aot.export_metax,
+        op_configs=OP_CONFIGS,
+        build_script=Path(__file__),
+        scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
     )
 
 

@@ -1,0 +1,47 @@
+#ifndef INFINI_OPS_NINETOOTHED_HYGON_OPS_ROTARY_EMBEDDING_ROTARY_EMBEDDING_H_
+#define INFINI_OPS_NINETOOTHED_HYGON_OPS_ROTARY_EMBEDDING_ROTARY_EMBEDDING_H_
+
+#include <cstdint>
+
+#include "hygon_kernels.hpp"
+#include "ninetoothed/ops/rotary_embedding/dispatch.h"
+
+namespace infini::ops {
+
+namespace detail {
+
+struct HygonRotaryEmbeddingTraits {
+  static constexpr Device::Type kDevice = Device::Type::kHygon;
+  using View = ::ninetoothed::hygon::View;
+  static constexpr int64_t kMaxTokens = 4;
+  static constexpr bool kAllow2DPositions = true;
+  static constexpr bool kAllow2DQK = true;
+  static constexpr bool kCheckOffsetInverse = true;
+  static constexpr bool kRequireTokenStrideDiv16 = false;
+  static constexpr bool kCheckKeyAligned16 = true;
+  static constexpr int64_t kMaxTotalHeads = 0;
+  static constexpr bool kRequireAdjacentQK = false;
+  static constexpr bool kRequireTotalHeadsStride = false;
+  static constexpr bool kAllowToken1DifferentStride = true;
+
+  static constexpr auto bf16() {
+    return ::ninetoothed::hygon::nt_hygon_rope_neox_128_bf16;
+  }
+  static constexpr auto fp16() {
+    return ::ninetoothed::hygon::nt_hygon_rope_neox_128_fp16;
+  }
+};
+
+}  // namespace detail
+
+template <>
+class Operator<RotaryEmbedding, Device::Type::kHygon, 9>
+    : public ninetoothed::RotaryEmbeddingDispatch<
+          detail::HygonRotaryEmbeddingTraits> {
+ public:
+  using RotaryEmbeddingDispatch::RotaryEmbeddingDispatch;
+};
+
+}  // namespace infini::ops
+
+#endif  // INFINI_OPS_NINETOOTHED_HYGON_OPS_ROTARY_EMBEDDING_ROTARY_EMBEDDING_H_

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import pathlib
 import re
 import subprocess
@@ -20,58 +21,71 @@ from ninetoothed.backends.toolchain import (
 )
 from ninetoothed.compiler import CompileRequest, DEFAULT_COMPILER
 
-from recipes import attention, elementwise, normalization
+_OPS_DIR = pathlib.Path(__file__).resolve().parent / "ops"
+
+
+def _load_op_recipe(op_name: str):
+    path = _OPS_DIR / op_name / "recipe.py"
+    spec = importlib.util.spec_from_file_location(f"_nt_ascend_op_{op_name}", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 def _kernel_specs():
+    add_mod = _load_op_recipe("add")
+    gelu_mod = _load_op_recipe("gelu")
+    silu_mod = _load_op_recipe("silu_and_mul")
+    rms_mod = _load_op_recipe("rms_norm")
+    fused_rms_mod = _load_op_recipe("fused_add_rms_norm")
+    ln_mod = _load_op_recipe("layer_norm")
+    softmax_mod = _load_op_recipe("softmax")
+    attn_mod = _load_op_recipe("flash_attn_with_kvcache")
+
     # Rank 0 arguments use the host `float32` scalar ABI.
     for tag, dtype in (("bf16", ninetoothed.bfloat16), ("fp16", ninetoothed.float16)):
         if tag == "bf16":
-            add_unit = elementwise.add_1d_unit_bf16
-            add = elementwise.add_1d_bf16
-            gelu = elementwise.gelu_none_bf16
-            silu = elementwise.silu_and_mul_bf16
+            add_unit = add_mod.add_1d_unit_bf16
+            add = add_mod.add_1d_bf16
+            gelu = gelu_mod.gelu_none_bf16
+            silu = silu_mod.silu_and_mul_bf16
         else:
-            add_unit = elementwise.add_1d_unit_fp16
-            add = elementwise.add_1d_fp16
-            gelu = elementwise.gelu_none_fp16
-            silu = elementwise.silu_and_mul_fp16
+            add_unit = add_mod.add_1d_unit_fp16
+            add = add_mod.add_1d_fp16
+            gelu = gelu_mod.gelu_none_fp16
+            silu = silu_mod.silu_and_mul_fp16
 
         cases = (
-            ("add_1d_unit", elementwise.arrange_1d_binary_unit, add_unit, (1, 1, 1)),
+            ("add_1d_unit", add_mod.arrange_1d_binary_unit, add_unit, (1, 1, 1)),
             (
                 "bias_add_2d_unit",
-                elementwise.arrange_2d_bias_add_unit,
+                add_mod.arrange_2d_bias_add_unit,
                 add_unit,
                 (2, 1, 2),
             ),
-            ("add_1d", elementwise.arrange_1d_binary, add, (1, 1, 0, 1)),
-            ("bias_add_2d", elementwise.arrange_2d_bias_add, add, (2, 1, 0, 2)),
-            ("gelu_none", elementwise.arrange_1d_unary, gelu, (1, 1)),
-            ("silu_and_mul", elementwise.arrange_silu_and_mul, silu, (2, 2, 2)),
-            (
-                "rms_norm",
-                normalization.arrange_rms_norm,
-                normalization.rms_norm,
-                (2, 1, 0, 2),
-            ),
+            ("add_1d", add_mod.arrange_1d_binary, add, (1, 1, 0, 1)),
+            ("bias_add_2d", add_mod.arrange_2d_bias_add, add, (2, 1, 0, 2)),
+            ("gelu_none", gelu_mod.arrange_1d_unary, gelu, (1, 1)),
+            ("silu_and_mul", silu_mod.arrange_silu_and_mul, silu, (2, 2, 2)),
+            ("rms_norm", rms_mod.arrange_rms_norm, rms_mod.rms_norm, (2, 1, 0, 2)),
             (
                 "fused_add_rms_norm",
-                normalization.arrange_fused_add_rms_norm,
-                normalization.fused_add_rms_norm,
+                fused_rms_mod.arrange_fused_add_rms_norm,
+                fused_rms_mod.fused_add_rms_norm,
                 (2, 2, 1, 0, 2, 2),
             ),
             (
                 "layer_norm",
-                normalization.arrange_layer_norm,
-                normalization.layer_norm,
+                ln_mod.arrange_layer_norm,
+                ln_mod.layer_norm,
                 (2, 1, 1, 0, 2),
             ),
-            ("softmax", normalization.arrange_softmax, normalization.softmax, (2, 2)),
+            ("softmax", softmax_mod.arrange_softmax, softmax_mod.softmax, (2, 2)),
             (
                 "copy_strided_2d",
-                attention.arrange_copy_strided_2d,
-                attention.copy_strided_2d,
+                attn_mod.arrange_copy_strided_2d,
+                attn_mod.copy_strided_2d,
                 (2, 2),
             ),
         )
@@ -250,13 +264,13 @@ def generate(output_dir: pathlib.Path, arch: str = "dav-c220-vec") -> list[str]:
         sources.append(src)
 
     merged_src, launch_decls = _merge_ascendc_sources(sources)
-    recipes_dir = pathlib.Path(__file__).with_name("recipes")
-    for template_name in (
-        "rotary.ascendc.in",
-        "reshape_and_cache_flash.ascendc.in",
-        "paged_decode.ascendc.in",
-    ):
-        source = (recipes_dir / template_name).read_text()
+    template_paths = (
+        _OPS_DIR / "rotary_embedding" / "rotary.ascendc.in",
+        _OPS_DIR / "reshape_and_cache_flash" / "reshape_and_cache_flash.ascendc.in",
+        _OPS_DIR / "flash_attn_with_kvcache" / "paged_decode.ascendc.in",
+    )
+    for template_path in template_paths:
+        source = template_path.read_text()
         for tag, element, round_mode in (
             ("bf16", "bfloat16_t", "CAST_RINT"),
             ("fp16", "half", "CAST_NONE"),

@@ -1,141 +1,152 @@
-"""Generate a single Corex translation unit for Iluvatar NineToothed kernels."""
+"""Generate the single-TU NineToothed Iluvatar Corex kernel library."""
 
-import argparse
-import hashlib
-import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
-import tempfile
 
-import ninetoothed as nt
 from ninetoothed.backends.materializers import iluvatar_aot
-import torch
-import triton
 
-_HERE = Path(__file__).resolve().parent
+_SCRATCH_BACKEND_CPP = """
+struct ScratchBackend {
+  using ContextKey = CUcontext;
 
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
+  static ContextKey current_context() {
+    CUcontext ctx = nullptr;
+    check(cuCtxGetCurrent(&ctx), "cuCtxGetCurrent");
+    if (!ctx) {
+      check(cudaFree(0), "init primary context");
+      check(cuCtxGetCurrent(&ctx), "cuCtxGetCurrent");
+    }
+    return ctx;
+  }
 
-from recipes import attention, convolution, elementwise, normalization, rotary  # noqa: E402
+  static void sync_stream(void* stream) {
+    check(cudaStreamSynchronize(static_cast<cudaStream_t>(stream)),
+          "cudaStreamSynchronize");
+  }
 
-DTYPES = (
-    (nt.bfloat16, "bf16"),
-    (nt.float16, "fp16"),
+  static void* allocate(std::size_t bytes) {
+    void* ptr = nullptr;
+    check(cudaMalloc(&ptr, bytes), "cudaMalloc");
+    return ptr;
+  }
+
+  static void deallocate(void* ptr) {
+    check(cudaFree(ptr), "cudaFree");
+  }
+
+  static void deallocate_nothrow(ContextKey ctx, void* ptr) noexcept {
+    if (cuCtxPushCurrent(ctx) == CUDA_SUCCESS) {
+      (void)cudaFree(ptr);
+      CUcontext popped = nullptr;
+      (void)cuCtxPopCurrent(&popped);
+    }
+  }
+};
+"""
+
+OP_CONFIGS = (
+    (
+        "convolution",
+        {
+            "block_m": 64,
+            "block_n": 64,
+            "block_k": 16,
+            "num_warps": 4,
+            "num_stages": 2,
+            "bias_name_stem": "conv",
+            "include_aligned_bias": True,
+        },
+    ),
+    (
+        "flash_attn_varlen_func",
+        {
+            "kv_heads_list": (2, 4),
+            "q_tile": 64,
+            "kv_tile": 64,
+            "num_warps": 8,
+            "num_stages": 1,
+            "zero_input_strides": False,
+            "name_template": "{prefix}_prefill_kv{kv_heads}_{suffix}",
+        },
+    ),
+    (
+        "flash_attn_with_kvcache",
+        {
+            "schedule": "contiguous",
+            "kv_heads_list": (2, 4),
+            "split_configs": ((4, 2), (16, 4)),
+            "merge_warps": 2,
+            "include_kv_in_name": True,
+            "vision_variant": "declarative",
+            "vision_warps": 8,
+            "vision_stages": 1,
+        },
+    ),
+    (
+        "gelu",
+        {
+            "block": 1024,
+            "num_warps": 4,
+            "num_stages": 2,
+            "none_name_stem": "gelu",
+            "use_divisible": False,
+        },
+    ),
+    (
+        "add",
+        {
+            "broadcast_mode": "flat_2d",
+            "broadcast_block": 2048,
+            "broadcast_warps": 4,
+            "broadcast_stages": 2,
+            "broadcast_name_stem": "bias_aligned",
+            "include_residual": False,
+        },
+    ),
+    (
+        "layer_norm",
+        {
+            "name_stem": "layer",
+            "num_warps": 8,
+            "num_stages": 1,
+            "use_divisible": False,
+        },
+    ),
+    (
+        "rotary_embedding",
+        {
+            "name_stem": "rope",
+            "num_warps": 1,
+            "num_stages": 1,
+            "shared_shape_symbols": True,
+            "zero_aux_strides": False,
+            "use_aligned_inputs": False,
+            "constexpr_head_stride": True,
+            "divisible_strides": False,
+        },
+    ),
 )
 
 
-def _compute_fingerprint(header_path: Path) -> str:
-    """Hash all recipe/compiler sources, Corex driver libs, and active target."""
-    digest = hashlib.sha256()
-    triton_dir = Path(triton.__file__).parent
-    corex = Path(os.environ["CUDA_HOME"])
-    files = [
-        *sorted(Path(nt.__file__).parent.rglob("*.py")),
-        *sorted((triton_dir / "compiler").rglob("*.py")),
-        *sorted((triton_dir / "backends").rglob("*.py")),
-        *sorted(_HERE.rglob("*.py")),
-        header_path,
-        Path(triton._C.libtriton.__file__),
-        corex / "include" / "cuda.h",
-        corex / "lib64" / "libcuda.so",
-    ]
+def main(argv: list[str]) -> None:
+    if len(argv) != 2:
+        raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
 
-    for path in files:
-        digest.update(path.name.encode())
+    nt_root = Path(__file__).resolve().parent.parent
+    if str(nt_root) not in sys.path:
+        sys.path.insert(0, str(nt_root))
+    from triton_builder import build_platform
 
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
-
-    clang_version = subprocess.check_output(
-        [str(corex / "bin" / "clang++"), "--version"], text=True
+    build_platform(
+        Path(argv[1]),
+        platform="iluvatar",
+        aot_module=iluvatar_aot,
+        exporter=iluvatar_aot.export_iluvatar,
+        op_configs=OP_CONFIGS,
+        build_script=Path(__file__),
+        scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
     )
-
-    for value in (
-        torch.__version__,
-        triton.__version__,
-        str(triton.runtime.driver.active.get_current_target()),
-        clang_version,
-    ):
-        digest.update(value.encode())
-    return digest.hexdigest()
-
-
-def generate(output_dir: Path) -> None:
-    """Compile and emit iluvatar_kernels.{hpp,cpp} if the fingerprint changed."""
-    header = Path(iluvatar_aot.__file__).with_suffix(".hpp")
-    fingerprint = _compute_fingerprint(header)
-    stamp = output_dir / "sha256"
-    artifacts = ("iluvatar_kernels.cpp", "iluvatar_kernels.hpp", "iluvatar_aot.hpp")
-
-    if (
-        stamp.exists()
-        and stamp.read_text(encoding="utf-8") == fingerprint
-        and all((output_dir / name).exists() for name in artifacts)
-    ):
-        return
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    with tempfile.TemporaryDirectory(dir=output_dir) as tmp_str:
-        tmp = Path(tmp_str)
-        kernel_names = []
-
-        for module in (attention, convolution, elementwise, normalization, rotary):
-            kernel_names.extend(module.emit(tmp, DTYPES))
-
-        definitions = []
-        declarations = []
-
-        for name in kernel_names:
-            inc = tmp / f"{name}.inc"
-
-            if not inc.exists():
-                raise FileNotFoundError(f"Missing generated kernel unit: `{inc}`.")
-
-            definitions.append(inc.read_text(encoding="utf-8"))
-            declarations.append(f"void {name}(const View*, uint64_t, void*);")
-
-        shutil.copyfile(header, tmp / "iluvatar_aot.hpp")
-        (tmp / "iluvatar_kernels.hpp").write_text(
-            "\n".join(
-                [
-                    "#pragma once",
-                    '#include "iluvatar_aot.hpp"',
-                    "namespace ninetoothed::iluvatar {",
-                    *declarations,
-                    "}  // namespace ninetoothed::iluvatar",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        (tmp / "iluvatar_kernels.cpp").write_text(
-            "\n".join(
-                [
-                    '#include "iluvatar_kernels.hpp"',
-                    "namespace ninetoothed::iluvatar {",
-                    *definitions,
-                    "}  // namespace ninetoothed::iluvatar",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        (tmp / "sha256").write_text(fingerprint, encoding="utf-8")
-
-        for name in (*artifacts, "sha256"):
-            os.replace(tmp / name, output_dir / name)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
-    generate(parser.parse_args().output)
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv)
