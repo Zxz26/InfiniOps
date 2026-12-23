@@ -1839,6 +1839,17 @@ def _to_include_path(path):
 
 
 def _matches_scan_dir(impl_path, scan_dirs):
+    nt_root = _SRC_DIR / "ninetoothed"
+
+    if impl_path.is_relative_to(nt_root):
+        if "ninetoothed" not in scan_dirs:
+            return False
+
+        rel = impl_path.relative_to(nt_root)
+        active_devices = scan_dirs - {"linked", "ninetoothed", "torch", "triton"}
+
+        return bool(rel.parts) and rel.parts[0] in active_devices
+
     linked_root = _SRC_DIR / "linked"
     try:
         linked_path = impl_path.relative_to(linked_root)

@@ -74,12 +74,27 @@ def _parse_args():
     )
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--ops", nargs="+", default=tuple(_find_op_modules()))
+    parser.add_argument("--device", default="nvidia", choices=("nvidia", "ascend"))
+    parser.add_argument("--arch", default="dav-c220-vec")
 
     return parser.parse_args()
 
 
 def main():
     args = _parse_args()
+
+    if args.device == "ascend":
+        asc_gen = _PROJECT_DIR / "src" / "ninetoothed" / "ascend" / "build.py"
+        sys.path.insert(0, str(asc_gen.parent))
+        spec = importlib.util.spec_from_file_location("nt_ascend_generate", asc_gen)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        mod.generate(pathlib.Path(args.output_dir), arch=args.arch)
+
+        return
+
     generate(args.ops, output_dir=args.output_dir)
 
 
