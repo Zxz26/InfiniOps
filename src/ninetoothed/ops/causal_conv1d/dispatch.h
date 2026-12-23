@@ -8,7 +8,7 @@
 #include "base/causal_conv1d.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class CausalConv1dDispatch : public CausalConv1d {
@@ -150,6 +150,6 @@ class CausalConv1dDispatch : public CausalConv1d {
   bool capture_safe_ = false;
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_CAUSAL_CONV1D_DISPATCH_H_

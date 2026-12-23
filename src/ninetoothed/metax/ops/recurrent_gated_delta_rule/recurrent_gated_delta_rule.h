@@ -21,7 +21,7 @@ struct MetaxRecurrentGatedDeltaRuleBackend {
 
 template <>
 class Operator<RecurrentGatedDeltaRule, Device::Type::kMetax, 9>
-    : public ninetoothed::RecurrentGatedDeltaRuleDispatch<
+    : public triton_aot::RecurrentGatedDeltaRuleDispatch<
           detail::MetaxRecurrentGatedDeltaRuleBackend> {
  public:
   using RecurrentGatedDeltaRuleDispatch::RecurrentGatedDeltaRuleDispatch;

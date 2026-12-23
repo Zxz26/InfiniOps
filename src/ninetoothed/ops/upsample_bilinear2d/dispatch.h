@@ -8,7 +8,7 @@
 #include "base/upsample_bilinear2d.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class UpsampleBilinear2dDispatch : public UpsampleBilinear2d {
@@ -93,6 +93,6 @@ class UpsampleBilinear2dDispatch : public UpsampleBilinear2d {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_UPSAMPLE_BILINEAR2D_DISPATCH_H_

@@ -21,7 +21,7 @@ struct MetaxFusedAddRmsNormBackend {
 
 template <>
 class Operator<FusedAddRmsNorm, Device::Type::kMetax, 9>
-    : public ninetoothed::FusedAddRmsNormDispatch<
+    : public triton_aot::FusedAddRmsNormDispatch<
           detail::MetaxFusedAddRmsNormBackend> {
  public:
   using FusedAddRmsNormDispatch::FusedAddRmsNormDispatch;

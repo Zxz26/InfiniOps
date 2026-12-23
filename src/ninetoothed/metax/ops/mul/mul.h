@@ -19,7 +19,7 @@ struct MetaxMulBackend {
 
 template <>
 class Operator<Mul, Device::Type::kMetax, 9>
-    : public ninetoothed::MulDispatch<detail::MetaxMulBackend> {
+    : public triton_aot::MulDispatch<detail::MetaxMulBackend> {
  public:
   using MulDispatch::MulDispatch;
   using MulDispatch::operator();

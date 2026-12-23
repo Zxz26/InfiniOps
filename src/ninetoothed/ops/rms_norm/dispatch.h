@@ -6,7 +6,7 @@
 #include "base/rms_norm.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class RmsNormDispatch : public RmsNorm {
@@ -65,6 +65,6 @@ class RmsNormDispatch : public RmsNorm {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_RMS_NORM_DISPATCH_H_

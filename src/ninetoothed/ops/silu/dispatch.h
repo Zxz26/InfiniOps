@@ -6,7 +6,7 @@
 #include "base/silu.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class SiluDispatch : public Silu {
@@ -38,6 +38,6 @@ class SiluDispatch : public Silu {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_SILU_DISPATCH_H_

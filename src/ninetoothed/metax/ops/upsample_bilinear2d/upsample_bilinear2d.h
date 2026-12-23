@@ -21,7 +21,7 @@ struct MetaxUpsampleBilinear2dBackend {
 
 template <>
 class Operator<UpsampleBilinear2d, Device::Type::kMetax, 9>
-    : public ninetoothed::UpsampleBilinear2dDispatch<
+    : public triton_aot::UpsampleBilinear2dDispatch<
           detail::MetaxUpsampleBilinear2dBackend> {
  public:
   using UpsampleBilinear2dDispatch::UpsampleBilinear2dDispatch;

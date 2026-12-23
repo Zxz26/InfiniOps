@@ -7,11 +7,11 @@
 #include <initializer_list>
 #include <stdexcept>
 
+#include "../tensor.h"
 #include "data_type.h"
 #include "device.h"
-#include "tensor.h"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename ViewT>
 using TritonKernelFn = void (*)(const ViewT*, uint64_t, void*);
@@ -141,6 +141,6 @@ inline void launch_by_dtype(TritonKernelFn<ViewT> bf16_kernel,
   }
 }
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_TRITON_VIEWS_HPP_

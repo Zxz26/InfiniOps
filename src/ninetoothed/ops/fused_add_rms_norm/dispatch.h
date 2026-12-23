@@ -7,7 +7,7 @@
 #include "base/fused_add_rms_norm.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class FusedAddRmsNormDispatch : public FusedAddRmsNorm {
@@ -50,6 +50,6 @@ class FusedAddRmsNormDispatch : public FusedAddRmsNorm {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_FUSED_ADD_RMS_NORM_DISPATCH_H_

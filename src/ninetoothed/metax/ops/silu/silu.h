@@ -19,7 +19,7 @@ struct MetaxSiluBackend {
 
 template <>
 class Operator<Silu, Device::Type::kMetax, 9>
-    : public ninetoothed::SiluDispatch<detail::MetaxSiluBackend> {
+    : public triton_aot::SiluDispatch<detail::MetaxSiluBackend> {
  public:
   using SiluDispatch::SiluDispatch;
   using SiluDispatch::operator();

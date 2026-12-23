@@ -37,7 +37,7 @@ struct MetaxCausalConv1dBackend {
 
 template <>
 class Operator<CausalConv1d, Device::Type::kMetax, 9>
-    : public ninetoothed::CausalConv1dDispatch<
+    : public triton_aot::CausalConv1dDispatch<
           detail::MetaxCausalConv1dBackend> {
  public:
   using CausalConv1dDispatch::CausalConv1dDispatch;

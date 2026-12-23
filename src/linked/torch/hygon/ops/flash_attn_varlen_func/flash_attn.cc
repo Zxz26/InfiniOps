@@ -50,37 +50,68 @@ std::vector<at::Tensor> FlashAttnVarlen::Call(
   auto q_work = q.contiguous();
   auto k_work = k.contiguous();
   auto v_work = v.contiguous();
+  auto cu_k_work = cu_seqlens_k;
+  auto seqused_k_work = seqused_k;
+  auto block_table_work = block_table;
 
-  if (block_table.has_value() && k.dim() == 4 && v.dim() == 4) {
-    constexpr int64_t kPageSize = 64;
+  if (block_table_work.has_value() && k.dim() == 4 && v.dim() == 4) {
     const int64_t num_blocks = k.size(0);
     const int64_t block_size = k.size(1);
     const int64_t num_kv_heads = k.size(2);
     const int64_t head_dim = k.size(3);
-    assert(block_size % kPageSize == 0 &&
-           "Hygon FlashAttention requires paged KV block size to be divisible "
-           "by 64.");
 
-    const int64_t pages_per_block = block_size / kPageSize;
-    k_work = k_work
-                 .reshape({num_blocks, pages_per_block, kPageSize, num_kv_heads,
-                           head_dim})
-                 .reshape({num_blocks * pages_per_block, kPageSize,
-                           num_kv_heads, head_dim})
-                 .contiguous();
-    v_work = v_work
-                 .reshape({num_blocks, pages_per_block, kPageSize, num_kv_heads,
-                           head_dim})
-                 .reshape({num_blocks * pages_per_block, kPageSize,
-                           num_kv_heads, head_dim})
-                 .contiguous();
-    if (pages_per_block != 1) {
-      auto offsets = at::arange(pages_per_block, block_table->options())
-                         .view({1, 1, pages_per_block});
-      block_table = (block_table->unsqueeze(-1) * pages_per_block + offsets)
-                        .reshape({block_table->size(0),
-                                  block_table->size(1) * pages_per_block})
-                        .contiguous();
+    if (head_dim > 128) {
+      // Hygon DTK flash_attn paged varlen kernel corrupts head_dim > 128;
+      // gather referenced pages into an unpaged buffer and pass seqused_k.
+      const int64_t batch_size = block_table_work->size(0);
+      const int64_t max_blocks_per_seq = block_table_work->size(1);
+      const int64_t padded_k_len = max_blocks_per_seq * block_size;
+      auto flat_indices = block_table_work->reshape({-1}).to(at::kLong).clamp(
+          0, num_blocks - 1);
+      k_work = k_work.index_select(0, flat_indices)
+                   .reshape({batch_size * padded_k_len, num_kv_heads, head_dim})
+                   .contiguous();
+      v_work = v_work.index_select(0, flat_indices)
+                   .reshape({batch_size * padded_k_len, num_kv_heads, head_dim})
+                   .contiguous();
+      cu_k_work = (at::arange(batch_size + 1, cu_seqlens_k.options()) *
+                   static_cast<int32_t>(padded_k_len))
+                      .contiguous();
+      if (!seqused_k_work.has_value()) {
+        seqused_k_work =
+            (cu_seqlens_k.slice(0, 1) - cu_seqlens_k.slice(0, 0, batch_size))
+                .to(at::kInt)
+                .contiguous();
+      }
+      block_table_work = std::nullopt;
+    } else {
+      constexpr int64_t kPageSize = 64;
+      assert(block_size % kPageSize == 0 &&
+             "Hygon FlashAttention requires paged KV block size to be "
+             "divisible by 64.");
+
+      const int64_t pages_per_block = block_size / kPageSize;
+      k_work = k_work
+                   .reshape({num_blocks, pages_per_block, kPageSize,
+                             num_kv_heads, head_dim})
+                   .reshape({num_blocks * pages_per_block, kPageSize,
+                             num_kv_heads, head_dim})
+                   .contiguous();
+      v_work = v_work
+                   .reshape({num_blocks, pages_per_block, kPageSize,
+                             num_kv_heads, head_dim})
+                   .reshape({num_blocks * pages_per_block, kPageSize,
+                             num_kv_heads, head_dim})
+                   .contiguous();
+      if (pages_per_block != 1) {
+        auto offsets = at::arange(pages_per_block, block_table_work->options())
+                           .view({1, 1, pages_per_block});
+        block_table_work =
+            (block_table_work->unsqueeze(-1) * pages_per_block + offsets)
+                .reshape({block_table_work->size(0),
+                          block_table_work->size(1) * pages_per_block})
+                .contiguous();
+      }
     }
   }
 
@@ -88,8 +119,8 @@ std::vector<at::Tensor> FlashAttnVarlen::Call(
   std::optional<at::Tensor> k_descale;
   std::optional<at::Tensor> v_descale;
   std::optional<at::Tensor> s_aux;
-  return ::mha_varlen_fwd(q_work, k_work, v_work, out, cu_seqlens_q,
-                          cu_seqlens_k, seqused_k, leftpad_k, block_table,
+  return ::mha_varlen_fwd(q_work, k_work, v_work, out, cu_seqlens_q, cu_k_work,
+                          seqused_k_work, leftpad_k, block_table_work,
                           alibi_slopes, max_seqlen_q, max_seqlen_k, dropout_p,
                           softmax_scale, zero_tensors, causal, window_size_left,
                           window_size_right, softcap, return_softmax, q_descale,

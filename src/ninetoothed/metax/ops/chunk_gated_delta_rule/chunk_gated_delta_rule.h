@@ -41,7 +41,7 @@ struct MetaxChunkGatedDeltaRuleBackend {
 
 template <>
 class Operator<ChunkGatedDeltaRule, Device::Type::kMetax, 9>
-    : public ninetoothed::ChunkGatedDeltaRuleDispatch<
+    : public triton_aot::ChunkGatedDeltaRuleDispatch<
           detail::MetaxChunkGatedDeltaRuleBackend> {
  public:
   using ChunkGatedDeltaRuleDispatch::ChunkGatedDeltaRuleDispatch;

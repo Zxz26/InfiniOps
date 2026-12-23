@@ -6,7 +6,7 @@
 #include "base/fused_gated_delta_net_gating.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class FusedGatedDeltaNetGatingDispatch : public FusedGatedDeltaNetGating {
@@ -46,6 +46,6 @@ class FusedGatedDeltaNetGatingDispatch : public FusedGatedDeltaNetGating {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_FUSED_GATED_DELTA_NET_GATING_DISPATCH_H_

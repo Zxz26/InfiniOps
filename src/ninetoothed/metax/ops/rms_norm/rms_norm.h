@@ -25,7 +25,7 @@ struct MetaxRmsNormBackend {
 
 template <>
 class Operator<RmsNorm, Device::Type::kMetax, 9>
-    : public ninetoothed::RmsNormDispatch<detail::MetaxRmsNormBackend> {
+    : public triton_aot::RmsNormDispatch<detail::MetaxRmsNormBackend> {
  public:
   using RmsNormDispatch::RmsNormDispatch;
   using RmsNormDispatch::operator();

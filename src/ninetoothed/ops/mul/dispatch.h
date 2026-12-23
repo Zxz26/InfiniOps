@@ -6,7 +6,7 @@
 #include "base/mul.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class MulDispatch : public Mul {
@@ -43,6 +43,6 @@ class MulDispatch : public Mul {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_MUL_DISPATCH_H_

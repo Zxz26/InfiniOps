@@ -8,7 +8,7 @@
 #include "base/chunk_gated_delta_rule.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class ChunkGatedDeltaRuleDispatch : public ChunkGatedDeltaRule {
@@ -185,6 +185,6 @@ class ChunkGatedDeltaRuleDispatch : public ChunkGatedDeltaRule {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_CHUNK_GATED_DELTA_RULE_DISPATCH_H_

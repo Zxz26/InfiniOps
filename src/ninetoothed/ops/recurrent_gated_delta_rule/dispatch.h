@@ -7,7 +7,7 @@
 #include "base/recurrent_gated_delta_rule.h"
 #include "ninetoothed/triton_views.hpp"
 
-namespace infini::ops::ninetoothed {
+namespace infini::ops::triton_aot {
 
 template <typename Backend>
 class RecurrentGatedDeltaRuleDispatch : public RecurrentGatedDeltaRule {
@@ -107,6 +107,6 @@ class RecurrentGatedDeltaRuleDispatch : public RecurrentGatedDeltaRule {
   }
 };
 
-}  // namespace infini::ops::ninetoothed
+}  // namespace infini::ops::triton_aot
 
 #endif  // INFINI_OPS_NINETOOTHED_OPS_RECURRENT_GATED_DELTA_RULE_DISPATCH_H_

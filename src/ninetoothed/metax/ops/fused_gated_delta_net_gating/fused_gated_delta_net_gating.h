@@ -21,7 +21,7 @@ struct MetaxFusedGatedDeltaNetGatingBackend {
 
 template <>
 class Operator<FusedGatedDeltaNetGating, Device::Type::kMetax, 9>
-    : public ninetoothed::FusedGatedDeltaNetGatingDispatch<
+    : public triton_aot::FusedGatedDeltaNetGatingDispatch<
           detail::MetaxFusedGatedDeltaNetGatingBackend> {
  public:
   using FusedGatedDeltaNetGatingDispatch::FusedGatedDeltaNetGatingDispatch;
