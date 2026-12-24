@@ -24,7 +24,7 @@ class MulDispatch : public Mul {
       return false;
     }
     const int64_t n = count(out);
-    return n >= 2048 && n % 16 == 0;
+    return n >= MinElementsPolicy<Backend>::kValue && n % 16 == 0;
   }
 
   static bool supports(const Tensor, const double, Tensor) { return false; }

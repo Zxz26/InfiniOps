@@ -1,6 +1,8 @@
 #ifndef INFINI_OPS_NINETOOTHED_HYGON_OPS_SILU_SILU_H_
 #define INFINI_OPS_NINETOOTHED_HYGON_OPS_SILU_SILU_H_
 
+#include <cstdint>
+
 #include "hygon_kernels.hpp"
 #include "ninetoothed/ops/silu/dispatch.h"
 
@@ -11,6 +13,7 @@ namespace detail {
 struct HygonSiluBackend {
   static constexpr Device::Type kDevice = Device::Type::kHygon;
   using View = ::ninetoothed::hygon::View;
+  static constexpr int64_t kMinElements = 131072;
   static constexpr auto kKernelBf16 = ::ninetoothed::hygon::nt_hygon_silu_bf16;
   static constexpr auto kKernelFp16 = ::ninetoothed::hygon::nt_hygon_silu_fp16;
 };

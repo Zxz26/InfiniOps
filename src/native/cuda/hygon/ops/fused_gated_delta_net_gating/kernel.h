@@ -10,8 +10,7 @@
 #include "base/fused_gated_delta_net_gating.h"
 #include "native/cuda/hygon/caster.cuh"
 #include "native/cuda/hygon/runtime_.h"
-// cuda_fp16.h / cuda_bf16.h come from the MACA cu-bridge,
-// where __nv_bfloat16 aliases __maca_bfloat16.
+// cuda_fp16.h / cuda_bf16.h come from the DTK HIP CUDA-compatibility headers.
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 

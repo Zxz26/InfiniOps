@@ -1,0 +1,64 @@
+"""Build the NineToothed NVIDIA CUDA Triton AOT kernel library."""
+
+from pathlib import Path
+import sys
+
+from ninetoothed.backends.materializers import nvidia_aot
+
+NVIDIA_OPS = (
+    "causal_conv1d",
+    "chunk_gated_delta_rule",
+    "recurrent_gated_delta_rule",
+    "fused_gated_delta_net_gating",
+    "fused_add_rms_norm",
+    "rms_norm",
+    "silu_and_mul",
+    "silu",
+    "mul",
+)
+
+_SCRATCH_BACKEND_CPP = """
+struct ScratchBackend {
+  static int current_device() {
+    int device = 0;
+    check(cudaGetDevice(&device), "cudaGetDevice");
+    return device;
+  }
+  static void sync_stream(void* stream) {
+    check(cudaStreamSynchronize(static_cast<cudaStream_t>(stream)),
+          "cudaStreamSynchronize");
+  }
+  static void* allocate(std::size_t bytes) {
+    void* ptr = nullptr;
+    check(cudaMalloc(&ptr, bytes), "cudaMalloc");
+    return ptr;
+  }
+  static void deallocate(void* ptr) { check(cudaFree(ptr), "cudaFree"); }
+  static void deallocate_nothrow(void* ptr) noexcept { (void)cudaFree(ptr); }
+};
+"""
+
+
+def main(argv):
+    if len(argv) != 2:
+        raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
+
+    ninetoothed_root = Path(__file__).resolve().parent.parent
+    if str(ninetoothed_root) not in sys.path:
+        sys.path.insert(0, str(ninetoothed_root))
+
+    import triton_builder
+
+    triton_builder.build_platform(
+        Path(argv[1]),
+        platform="nvidia",
+        aot_module=nvidia_aot,
+        exporter=nvidia_aot.export_nvidia,
+        op_names=NVIDIA_OPS,
+        build_script=Path(__file__),
+        scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
+    )
+
+
+if __name__ == "__main__":
+    main(sys.argv)

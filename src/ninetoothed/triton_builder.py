@@ -180,6 +180,7 @@ def build_platform(
     scratch_backend_cpp: str | None = None,
     dtypes=DEFAULT_DTYPES,
     extra_export_kwargs=None,
+    kernel_overrides: dict[str, dict] | None = None,
 ):
     """Build or reuse cached Triton AOT kernels and single-TU wrappers."""
     out_dir = Path(out_dir).resolve()
@@ -207,9 +208,16 @@ def build_platform(
             return names
 
     export_defaults = dict(extra_export_kwargs or {})
+    overrides_map = dict(kernel_overrides or {})
     kernel_names = []
 
     for spec in specs:
+        stem = spec.name.removeprefix(f"{prefix}_")
+        override = overrides_map.get(spec.name) or overrides_map.get(stem) or {}
+        export_kwargs = dict(export_defaults)
+        if "extra_export_kwargs" in override:
+            export_kwargs.update(override["extra_export_kwargs"])
+
         artifact = lower(
             spec.layout,
             spec.application,
@@ -221,14 +229,14 @@ def build_platform(
         exporter(
             artifact,
             out_dir,
-            block=spec.block,
-            num_warps=spec.num_warps,
-            num_stages=spec.num_stages,
-            const_strides=spec.const_strides,
-            aligned_inputs=spec.aligned_inputs,
-            divisible_by=spec.divisible_by,
-            constexpr_params=spec.constexpr_params,
-            **export_defaults,
+            block=override.get("block", spec.block),
+            num_warps=override.get("num_warps", spec.num_warps),
+            num_stages=override.get("num_stages", spec.num_stages),
+            const_strides=override.get("const_strides", spec.const_strides),
+            aligned_inputs=override.get("aligned_inputs", spec.aligned_inputs),
+            divisible_by=override.get("divisible_by", spec.divisible_by),
+            constexpr_params=override.get("constexpr_params", spec.constexpr_params),
+            **export_kwargs,
         )
         kernel_names.append(spec.name)
 

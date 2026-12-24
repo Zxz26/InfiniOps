@@ -23,7 +23,7 @@ class SiluDispatch : public Silu {
       return false;
     }
     const int64_t n = count(out);
-    return n >= 2048 && n % 16 == 0;
+    return n >= MinElementsPolicy<Backend>::kValue && n % 16 == 0;
   }
 
   void operator()(const Tensor input, Tensor out) const override {

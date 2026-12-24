@@ -33,7 +33,7 @@ class SiluAndMulDispatch : public SiluAndMul {
         return false;
       }
     }
-    return count(out) / hidden >= 1;
+    return count(out) / hidden >= MinRowsPolicy<Backend>::kValue;
   }
 
   void operator()(const Tensor input, Tensor out) const override {

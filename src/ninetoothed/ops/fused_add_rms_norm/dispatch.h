@@ -29,7 +29,8 @@ class FusedAddRmsNormDispatch : public FusedAddRmsNorm {
     }
     const int64_t width = dim(input, -1);
     return dim(*weight, 0) == width && width > 2048 && width <= 8192 &&
-           width % 16 == 0 && count(input) / width >= 1;
+           width % 16 == 0 &&
+           count(input) / width >= MinRowsPolicy<Backend>::kValue;
   }
 
   void operator()(Tensor input, Tensor residual,

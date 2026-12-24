@@ -31,7 +31,7 @@ class RmsNormDispatch : public RmsNorm {
     }
     const int64_t width = dim(input, -1);
     if (width <= 0 || width > 8192 || width % 16 != 0 ||
-        count(input) / width < 1) {
+        count(input) / width < MinRowsPolicy<Backend>::kValue) {
       return false;
     }
     if (input.IsContiguous() && out.IsContiguous()) {

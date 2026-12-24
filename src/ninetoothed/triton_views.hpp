@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <stdexcept>
+#include <type_traits>
 
 #include "../tensor.h"
 #include "data_type.h"
@@ -108,6 +109,26 @@ template <typename... Ts>
 inline bool all_i32_contig(const Ts&... tensors) {
   return (... && is_i32_contig(tensors));
 }
+
+template <typename T, typename = void>
+struct MinElementsPolicy {
+  static constexpr int64_t kValue = 2048;
+};
+
+template <typename T>
+struct MinElementsPolicy<T, std::void_t<decltype(T::kMinElements)>> {
+  static constexpr int64_t kValue = T::kMinElements;
+};
+
+template <typename T, typename = void>
+struct MinRowsPolicy {
+  static constexpr int64_t kValue = 1;
+};
+
+template <typename T>
+struct MinRowsPolicy<T, std::void_t<decltype(T::kMinRows)>> {
+  static constexpr int64_t kValue = T::kMinRows;
+};
 
 template <typename ViewT>
 inline void launch_raw(TritonKernelFn<ViewT> kernel, uint64_t grid,
