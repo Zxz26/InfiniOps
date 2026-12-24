@@ -10,6 +10,7 @@ namespace detail {
 
 struct IluvatarSiluBackend {
   static constexpr Device::Type kDevice = Device::Type::kIluvatar;
+  static constexpr int64_t kMinElements = 4096;
   using View = ::ninetoothed::iluvatar::View;
   static constexpr auto kKernelBf16 =
       ::ninetoothed::iluvatar::nt_iluvatar_silu_bf16;
