@@ -13,7 +13,7 @@ namespace detail {
 struct NvidiaMulBackend {
   static constexpr Device::Type kDevice = Device::Type::kNvidia;
   using View = ::ninetoothed::nvidia::View;
-  static constexpr int64_t kMinElements = 2048;
+  static constexpr int64_t kMinElements = 131072;
   static constexpr auto kKernelBf16 = ::ninetoothed::nvidia::nt_nvidia_mul_bf16;
   static constexpr auto kKernelFp16 = ::ninetoothed::nvidia::nt_nvidia_mul_fp16;
 };

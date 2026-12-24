@@ -13,7 +13,7 @@ namespace detail {
 struct NvidiaSiluAndMulBackend {
   static constexpr Device::Type kDevice = Device::Type::kNvidia;
   using View = ::ninetoothed::nvidia::View;
-  static constexpr int64_t kMinRows = 1;
+  static constexpr int64_t kMinRows = 16;
   static constexpr auto kKernelBf16 =
       ::ninetoothed::nvidia::nt_nvidia_silu_and_mul_bf16;
   static constexpr auto kKernelFp16 =
