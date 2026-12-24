@@ -20,6 +20,14 @@ ILUVATAR_OPS = (
     "flash_attn_with_kvcache",
 )
 
+# BI-V150 (ivcore11) uses 64-lane warps across 16 CUs:
+# - recurrent_gdr: single-warp (64-thread) eliminates cross-warp sync (+47% at B=16).
+# - chunk_gdr_inv_wu: single-warp avoids intra-CTA multi-warp global a_buf races.
+ILUVATAR_KERNEL_OVERRIDES = {
+    **{f"recurrent_gdr_{dtype}": {"num_warps": 1} for dtype in ("bf16", "fp16")},
+    **{f"chunk_gdr_inv_wu_{dtype}": {"num_warps": 1} for dtype in ("bf16", "fp16")},
+}
+
 _SCRATCH_BACKEND_CPP = """
 struct ScratchBackend {
   static int current_device() {
@@ -60,6 +68,7 @@ def main(argv):
         op_names=ILUVATAR_OPS,
         build_script=Path(__file__),
         scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
+        kernel_overrides=ILUVATAR_KERNEL_OVERRIDES,
     )
 
 
