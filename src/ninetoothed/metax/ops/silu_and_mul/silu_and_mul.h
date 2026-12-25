@@ -11,6 +11,7 @@ namespace detail {
 struct MetaxSiluAndMulBackend {
   static constexpr Device::Type kDevice = Device::Type::kMetax;
   using View = ::ninetoothed::metax::View;
+  static constexpr int64_t kMinRows = 32;
   static constexpr auto kKernelBf16 =
       ::ninetoothed::metax::nt_metax_silu_and_mul_bf16;
   static constexpr auto kKernelFp16 =

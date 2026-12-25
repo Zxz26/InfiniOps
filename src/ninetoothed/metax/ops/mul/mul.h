@@ -11,6 +11,7 @@ namespace detail {
 struct MetaxMulBackend {
   static constexpr Device::Type kDevice = Device::Type::kMetax;
   using View = ::ninetoothed::metax::View;
+  static constexpr int64_t kMinElements = 32768;
   static constexpr auto kKernelBf16 = ::ninetoothed::metax::nt_metax_mul_bf16;
   static constexpr auto kKernelFp16 = ::ninetoothed::metax::nt_metax_mul_fp16;
 };

@@ -11,6 +11,7 @@ namespace detail {
 struct MetaxRmsNormBackend {
   static constexpr Device::Type kDevice = Device::Type::kMetax;
   using View = ::ninetoothed::metax::View;
+  static constexpr int64_t kMinRows = 512;
   static constexpr auto kKernel256Bf16 =
       ::ninetoothed::metax::nt_metax_rms_norm_256_bf16;
   static constexpr auto kKernel256Fp16 =
