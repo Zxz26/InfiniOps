@@ -1,6 +1,8 @@
 #ifndef INFINI_OPS_NINETOOTHED_MOORE_OPS_SILU_SILU_H_
 #define INFINI_OPS_NINETOOTHED_MOORE_OPS_SILU_SILU_H_
 
+#include <cstdint>
+
 #include "moore_kernels.hpp"
 #include "ninetoothed/ops/silu/dispatch.h"
 
@@ -10,6 +12,7 @@ namespace detail {
 
 struct MooreSiluBackend {
   static constexpr Device::Type kDevice = Device::Type::kMoore;
+  static constexpr int64_t kMinElements = 524288;
   using View = ::ninetoothed::moore::View;
   static constexpr auto kKernelBf16 = ::ninetoothed::moore::nt_moore_silu_bf16;
   static constexpr auto kKernelFp16 = ::ninetoothed::moore::nt_moore_silu_fp16;

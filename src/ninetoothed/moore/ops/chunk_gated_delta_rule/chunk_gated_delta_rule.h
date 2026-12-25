@@ -2,6 +2,7 @@
 #define INFINI_OPS_NINETOOTHED_MOORE_OPS_CHUNK_GATED_DELTA_RULE_H_
 
 #include <cstddef>
+#include <cstdint>
 
 #include "moore_kernels.hpp"
 #include "ninetoothed/ops/chunk_gated_delta_rule/dispatch.h"
@@ -19,10 +20,18 @@ struct MooreChunkGatedDeltaRuleBackend {
       ::ninetoothed::moore::nt_moore_chunk_gdr_kgram_bf16;
   static constexpr auto kKgramFp16 =
       ::ninetoothed::moore::nt_moore_chunk_gdr_kgram_fp16;
-  static constexpr auto kInvWuBf16 =
-      ::ninetoothed::moore::nt_moore_chunk_gdr_inv_wu_bf16;
-  static constexpr auto kInvWuFp16 =
-      ::ninetoothed::moore::nt_moore_chunk_gdr_inv_wu_fp16;
+  static void kInvWuBf16(const View* views, uint64_t grid, void* stream) {
+    const View inv_views[] = {views[0], views[6], views[9], views[12],
+                              views[13]};
+    ::ninetoothed::moore::nt_moore_chunk_gdr_inv_bf16(inv_views, grid, stream);
+    ::ninetoothed::moore::nt_moore_chunk_gdr_wu_bf16(views + 1, grid, stream);
+  }
+  static void kInvWuFp16(const View* views, uint64_t grid, void* stream) {
+    const View inv_views[] = {views[0], views[6], views[9], views[12],
+                              views[13]};
+    ::ninetoothed::moore::nt_moore_chunk_gdr_inv_fp16(inv_views, grid, stream);
+    ::ninetoothed::moore::nt_moore_chunk_gdr_wu_fp16(views + 1, grid, stream);
+  }
   static constexpr auto kStateBf16 =
       ::ninetoothed::moore::nt_moore_chunk_gdr_state_bf16;
   static constexpr auto kStateFp16 =
