@@ -65,11 +65,6 @@ class Operator<RecurrentGatedDeltaRule, Device::Type::kAscend, 9>
     if (!valid_idx(initial_state_indices) || !valid_idx(final_state_indices)) {
       return false;
     }
-    if (!final_state && q.size(0) > 1 && initial_state_indices &&
-        final_state_indices &&
-        initial_state_indices->data() != final_state_indices->data()) {
-      return false;
-    }
     return true;
   }
 

@@ -6,6 +6,99 @@
 // Computes FP32 NeoX rotation on [0, rot) and preserves unrotated tail [rot, head).
 // Supports both interleaved and segmented mrope_section, in-place and out-of-place.
 // Peak UB: ~68 KiB (< 192 KiB).
+__aicore__ inline int64_t nt_mrope_read_pos_@TAG@(
+    LocalTensor<int32_t>& ub_pos32, LocalTensor<int64_t>& ub_pos64,
+    GlobalTensor<int32_t>& gt_p32, GlobalTensor<int64_t>& gt_p64,
+    DataCopyExtParams& cp_p32, DataCopyExtParams& cp_p64,
+    DataCopyPadExtParams<int32_t>& pad_i32,
+    DataCopyPadExtParams<int64_t>& pad_i64, int32_t p_is_i32, int64_t max_pos,
+    int64_t idx_off) {
+  SetFlag<HardEvent::S_MTE2>(0);
+  WaitFlag<HardEvent::S_MTE2>(0);
+  if (p_is_i32 != 0) {
+    DataCopyPad(ub_pos32, gt_p32[idx_off], cp_p32, pad_i32);
+  } else {
+    DataCopyPad(ub_pos64, gt_p64[idx_off], cp_p64, pad_i64);
+  }
+  SetFlag<HardEvent::MTE2_S>(0);
+  WaitFlag<HardEvent::MTE2_S>(0);
+  int64_t v =
+      (p_is_i32 != 0) ? (int64_t)ub_pos32.GetValue(0) : ub_pos64.GetValue(0);
+  if (v < 0 || v >= max_pos) v = 0;
+  return v;
+}
+
+__aicore__ inline void nt_mrope_apply_@TAG@(
+    GlobalTensor<@TYPE@>& gt_in, GlobalTensor<@TYPE@>& gt_out,
+    LocalTensor<@TYPE@>& x1_low, LocalTensor<@TYPE@>& x2_low,
+    LocalTensor<float>& x1_f, LocalTensor<float>& x2_f,
+    LocalTensor<float>& t1_f, LocalTensor<float>& t2_f,
+    LocalTensor<float>& o1_f, LocalTensor<float>& o2_f,
+    LocalTensor<float>& cos_rep, LocalTensor<float>& sin_rep,
+    LocalTensor<@TYPE@>& tail_low, DataCopyExtParams& cp_half,
+    DataCopyExtParams& cp_tail, DataCopyPadExtParams<@TYPE@>& pad_t,
+    bool in_place, int64_t H, int64_t head, int64_t rot, int32_t half_rot,
+    int32_t tail, int64_t in_st0, int64_t out_st0, int64_t t) {
+  constexpr int32_t H_BATCH = 16;
+  for (int64_t h0 = 0; h0 < H; h0 += H_BATCH) {
+    int32_t hn = (int32_t)((H - h0) < H_BATCH ? (H - h0) : H_BATCH);
+    if (half_rot > 0) {
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      for (int32_t hi = 0; hi < hn; ++hi) {
+        int64_t base = t * in_st0 + (h0 + hi) * head;
+        DataCopyPad(x1_low[hi * half_rot], gt_in[base], cp_half, pad_t);
+        DataCopyPad(x2_low[hi * half_rot], gt_in[base + half_rot], cp_half, pad_t);
+      }
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+      const int32_t n = hn * half_rot;
+      Cast(x1_f, x1_low, RoundMode::CAST_NONE, n);
+      Cast(x2_f, x2_low, RoundMode::CAST_NONE, n);
+      PipeBarrier<PIPE_V>();
+
+      Mul(t1_f, x1_f, cos_rep, n);
+      Mul(t2_f, x2_f, sin_rep, n);
+      PipeBarrier<PIPE_V>();
+      Sub(o1_f, t1_f, t2_f, n);
+      PipeBarrier<PIPE_V>();
+
+      Mul(t1_f, x2_f, cos_rep, n);
+      Mul(t2_f, x1_f, sin_rep, n);
+      PipeBarrier<PIPE_V>();
+      Add(o2_f, t1_f, t2_f, n);
+      PipeBarrier<PIPE_V>();
+
+      Cast(x1_low, o1_f, RoundMode::@ROUND@, n);
+      Cast(x2_low, o2_f, RoundMode::@ROUND@, n);
+      SetFlag<HardEvent::V_MTE3>(0);
+      WaitFlag<HardEvent::V_MTE3>(0);
+      for (int32_t hi = 0; hi < hn; ++hi) {
+        int64_t obase = t * out_st0 + (h0 + hi) * head;
+        DataCopyPad(gt_out[obase], x1_low[hi * half_rot], cp_half);
+        DataCopyPad(gt_out[obase + half_rot], x2_low[hi * half_rot], cp_half);
+      }
+      SetFlag<HardEvent::MTE3_S>(0);
+      WaitFlag<HardEvent::MTE3_S>(0);
+    }
+
+    if (!in_place && tail > 0) {
+      for (int32_t hi = 0; hi < hn; ++hi) {
+        int64_t ibase = t * in_st0 + (h0 + hi) * head + rot;
+        int64_t obase = t * out_st0 + (h0 + hi) * head + rot;
+        SetFlag<HardEvent::S_MTE2>(1);
+        WaitFlag<HardEvent::S_MTE2>(1);
+        DataCopyPad(tail_low, gt_in[ibase], cp_tail, pad_t);
+        SetFlag<HardEvent::MTE2_MTE3>(1);
+        WaitFlag<HardEvent::MTE2_MTE3>(1);
+        DataCopyPad(gt_out[obase], tail_low, cp_tail);
+        SetFlag<HardEvent::MTE3_S>(1);
+        WaitFlag<HardEvent::MTE3_S>(1);
+      }
+    }
+  }
+}
+
 extern "C" __global__ __aicore__ void nt_ascend_mrope_@TAG@_kernel(
     GM_ADDR q_gm, GM_ADDR k_gm, GM_ADDR cos_gm, GM_ADDR sin_gm, GM_ADDR p_gm,
     GM_ADDR qo_gm, GM_ADDR ko_gm, int64_t num_tokens, int64_t hq, int64_t hk,
@@ -27,12 +120,12 @@ extern "C" __global__ __aicore__ void nt_ascend_mrope_@TAG@_kernel(
   constexpr int32_t MAX_HALF = 64;
   constexpr int32_t MAX_HEAD = 512;
   constexpr int32_t H_BATCH = 16;
-  const int32_t half = (int32_t)(rot / 2);
+  const int32_t half_rot = (int32_t)(rot / 2);
   const int32_t tail = (int32_t)(head - rot);
 
-  // Precompute axis map [0..half-1] in registers (0=T, 1=H, 2=W).
+  // Precompute axis map [0..half_rot-1] in registers (0=T, 1=H, 2=W).
   int32_t axis_map[MAX_HALF];
-  for (int32_t i = 0; i < half; ++i) {
+  for (int32_t i = 0; i < half_rot; ++i) {
     if (interleaved != 0) {
       if (i % 3 == 1 && i < 3 * sh) {
         axis_map[i] = 1;
@@ -123,87 +216,9 @@ extern "C" __global__ __aicore__ void nt_ascend_mrope_@TAG@_kernel(
   DataCopyExtParams cp_p64{1, 8, 0, 0, 0};
   DataCopyPadExtParams<int32_t> pad_i32{false, 0, 0, 0};
   DataCopyPadExtParams<int64_t> pad_i64{false, 0, 0, 0};
-  DataCopyExtParams cp_half{1, (uint32_t)(half * 2), 0, 0, 0};
+  DataCopyExtParams cp_half{1, (uint32_t)(half_rot * 2), 0, 0, 0};
   DataCopyPadExtParams<@TYPE@> pad_t{false, 0, 0, (@TYPE@)0};
   DataCopyExtParams cp_tail{1, (uint32_t)(tail * 2), 0, 0, 0};
-
-  auto read_pos = [&](int64_t idx_off) -> int64_t {
-    SetFlag<HardEvent::S_MTE2>(0);
-    WaitFlag<HardEvent::S_MTE2>(0);
-    if (p_is_i32 != 0) {
-      DataCopyPad(ub_pos32, gt_p32[idx_off], cp_p32, pad_i32);
-    } else {
-      DataCopyPad(ub_pos64, gt_p64[idx_off], cp_p64, pad_i64);
-    }
-    SetFlag<HardEvent::MTE2_S>(0);
-    WaitFlag<HardEvent::MTE2_S>(0);
-    int64_t v =
-        (p_is_i32 != 0) ? (int64_t)ub_pos32.GetValue(0) : ub_pos64.GetValue(0);
-    if (v < 0 || v >= max_pos) v = 0;
-    return v;
-  };
-
-  auto process_tensor = [&](GlobalTensor<@TYPE@>& gt_in,
-                            GlobalTensor<@TYPE@>& gt_out, bool in_place,
-                            int64_t H, int64_t in_st0, int64_t out_st0,
-                            int64_t t) {
-    for (int64_t h0 = 0; h0 < H; h0 += H_BATCH) {
-      int32_t hn = (int32_t)((H - h0) < H_BATCH ? (H - h0) : H_BATCH);
-      if (half > 0) {
-        SetFlag<HardEvent::S_MTE2>(0);
-        WaitFlag<HardEvent::S_MTE2>(0);
-        for (int32_t hi = 0; hi < hn; ++hi) {
-          int64_t base = t * in_st0 + (h0 + hi) * head;
-          DataCopyPad(x1_low[hi * half], gt_in[base], cp_half, pad_t);
-          DataCopyPad(x2_low[hi * half], gt_in[base + half], cp_half, pad_t);
-        }
-        SetFlag<HardEvent::MTE2_V>(0);
-        WaitFlag<HardEvent::MTE2_V>(0);
-        const int32_t n = hn * half;
-        Cast(x1_f, x1_low, RoundMode::CAST_NONE, n);
-        Cast(x2_f, x2_low, RoundMode::CAST_NONE, n);
-        PipeBarrier<PIPE_V>();
-
-        Mul(t1_f, x1_f, cos_rep, n);
-        Mul(t2_f, x2_f, sin_rep, n);
-        PipeBarrier<PIPE_V>();
-        Sub(o1_f, t1_f, t2_f, n);
-
-        Mul(t1_f, x2_f, cos_rep, n);
-        Mul(t2_f, x1_f, sin_rep, n);
-        PipeBarrier<PIPE_V>();
-        Add(o2_f, t1_f, t2_f, n);
-        PipeBarrier<PIPE_V>();
-
-        Cast(x1_low, o1_f, RoundMode::@ROUND@, n);
-        Cast(x2_low, o2_f, RoundMode::@ROUND@, n);
-        SetFlag<HardEvent::V_MTE3>(0);
-        WaitFlag<HardEvent::V_MTE3>(0);
-        for (int32_t hi = 0; hi < hn; ++hi) {
-          int64_t obase = t * out_st0 + (h0 + hi) * head;
-          DataCopyPad(gt_out[obase], x1_low[hi * half], cp_half);
-          DataCopyPad(gt_out[obase + half], x2_low[hi * half], cp_half);
-        }
-        SetFlag<HardEvent::MTE3_V>(0);
-        WaitFlag<HardEvent::MTE3_V>(0);
-      }
-
-      if (!in_place && tail > 0) {
-        for (int32_t hi = 0; hi < hn; ++hi) {
-          int64_t ibase = t * in_st0 + (h0 + hi) * head + rot;
-          int64_t obase = t * out_st0 + (h0 + hi) * head + rot;
-          SetFlag<HardEvent::S_MTE2>(1);
-          WaitFlag<HardEvent::S_MTE2>(1);
-          DataCopyPad(tail_low, gt_in[ibase], cp_tail, pad_t);
-          SetFlag<HardEvent::MTE2_MTE3>(1);
-          WaitFlag<HardEvent::MTE2_MTE3>(1);
-          DataCopyPad(gt_out[obase], tail_low, cp_tail);
-          SetFlag<HardEvent::MTE3_S>(1);
-          WaitFlag<HardEvent::MTE3_S>(1);
-        }
-      }
-    }
-  };
 
   const bool q_in_place = (q_gm == qo_gm);
   const bool k_in_place = (k_gm == ko_gm);
@@ -211,18 +226,26 @@ extern "C" __global__ __aicore__ void nt_ascend_mrope_@TAG@_kernel(
       (int32_t)((hq > hk ? hq : hk) < H_BATCH ? (hq > hk ? hq : hk) : H_BATCH);
 
   for (int64_t t = t_beg; t < t_end; ++t) {
-    if (half > 0) {
+    if (half_rot > 0) {
       int64_t p0 = 0;
       int64_t p1 = 0;
       int64_t p2 = 0;
       if (p_ndim == 1) {
-        p0 = read_pos(t * p_stride0);
+        p0 = nt_mrope_read_pos_@TAG@(ub_pos32, ub_pos64, gt_p32, gt_p64, cp_p32,
+                                     cp_p64, pad_i32, pad_i64, p_is_i32,
+                                     max_pos, t * p_stride0);
         p1 = p0;
         p2 = p0;
       } else {
-        p0 = read_pos(0 * p_stride0 + t * p_stride1);
-        p1 = read_pos(1 * p_stride0 + t * p_stride1);
-        p2 = read_pos(2 * p_stride0 + t * p_stride1);
+        p0 = nt_mrope_read_pos_@TAG@(ub_pos32, ub_pos64, gt_p32, gt_p64, cp_p32,
+                                     cp_p64, pad_i32, pad_i64, p_is_i32,
+                                     max_pos, 0 * p_stride0 + t * p_stride1);
+        p1 = nt_mrope_read_pos_@TAG@(ub_pos32, ub_pos64, gt_p32, gt_p64, cp_p32,
+                                     cp_p64, pad_i32, pad_i64, p_is_i32,
+                                     max_pos, 1 * p_stride0 + t * p_stride1);
+        p2 = nt_mrope_read_pos_@TAG@(ub_pos32, ub_pos64, gt_p32, gt_p64, cp_p32,
+                                     cp_p64, pad_i32, pad_i64, p_is_i32,
+                                     max_pos, 2 * p_stride0 + t * p_stride1);
       }
 
       if (p0 == p1 && p1 == p2) {
@@ -230,48 +253,46 @@ extern "C" __global__ __aicore__ void nt_ascend_mrope_@TAG@_kernel(
         SetFlag<HardEvent::S_MTE2>(0);
         WaitFlag<HardEvent::S_MTE2>(0);
         DataCopyPad(cs_low[0], gt_cos[p0 * cos_stride0], cp_half, pad_t);
-        DataCopyPad(cs_low[half], gt_sin[p0 * sin_stride0], cp_half, pad_t);
+        DataCopyPad(cs_low[half_rot], gt_sin[p0 * sin_stride0], cp_half, pad_t);
         SetFlag<HardEvent::MTE2_V>(0);
         WaitFlag<HardEvent::MTE2_V>(0);
-        Cast(cos_ax[0], cs_low[0], RoundMode::CAST_NONE, half);
-        Cast(sin_ax[0], cs_low[half], RoundMode::CAST_NONE, half);
-        SetFlag<HardEvent::V_S>(0);
-        WaitFlag<HardEvent::V_S>(0);
+        Cast(cos_ax[0], cs_low[0], RoundMode::CAST_NONE, half_rot);
+        Cast(sin_ax[0], cs_low[half_rot], RoundMode::CAST_NONE, half_rot);
+        PipeBarrier<PIPE_V>();
         for (int32_t hi = 0; hi < max_h_rep; ++hi) {
-          for (int32_t j = 0; j < half; ++j) {
-            cos_rep.SetValue(hi * half + j, cos_ax.GetValue(j));
-            sin_rep.SetValue(hi * half + j, sin_ax.GetValue(j));
-          }
+          Adds(cos_rep[hi * half_rot], cos_ax[0], 0.0f, half_rot);
+          Adds(sin_rep[hi * half_rot], sin_ax[0], 0.0f, half_rot);
         }
+        PipeBarrier<PIPE_V>();
       } else {
         int64_t ps[3] = {p0, p1, p2};
         SetFlag<HardEvent::S_MTE2>(0);
         WaitFlag<HardEvent::S_MTE2>(0);
         for (int32_t ax = 0; ax < 3; ++ax) {
-          DataCopyPad(cs_low[ax * half], gt_cos[ps[ax] * cos_stride0], cp_half,
+          DataCopyPad(cs_low[ax * half_rot], gt_cos[ps[ax] * cos_stride0], cp_half,
                       pad_t);
         }
         SetFlag<HardEvent::MTE2_V>(0);
         WaitFlag<HardEvent::MTE2_V>(0);
-        Cast(cos_ax, cs_low, RoundMode::CAST_NONE, 3 * half);
+        Cast(cos_ax, cs_low, RoundMode::CAST_NONE, 3 * half_rot);
         SetFlag<HardEvent::V_MTE2>(0);
         WaitFlag<HardEvent::V_MTE2>(0);
         for (int32_t ax = 0; ax < 3; ++ax) {
-          DataCopyPad(cs_low[ax * half], gt_sin[ps[ax] * sin_stride0], cp_half,
+          DataCopyPad(cs_low[ax * half_rot], gt_sin[ps[ax] * sin_stride0], cp_half,
                       pad_t);
         }
         SetFlag<HardEvent::MTE2_V>(0);
         WaitFlag<HardEvent::MTE2_V>(0);
-        Cast(sin_ax, cs_low, RoundMode::CAST_NONE, 3 * half);
+        Cast(sin_ax, cs_low, RoundMode::CAST_NONE, 3 * half_rot);
         SetFlag<HardEvent::V_S>(0);
         WaitFlag<HardEvent::V_S>(0);
-        for (int32_t j = 0; j < half; ++j) {
+        for (int32_t j = 0; j < half_rot; ++j) {
           int32_t ax = axis_map[j];
-          float cv = cos_ax.GetValue(ax * half + j);
-          float sv = sin_ax.GetValue(ax * half + j);
+          float cv = cos_ax.GetValue(ax * half_rot + j);
+          float sv = sin_ax.GetValue(ax * half_rot + j);
           for (int32_t hi = 0; hi < max_h_rep; ++hi) {
-            cos_rep.SetValue(hi * half + j, cv);
-            sin_rep.SetValue(hi * half + j, sv);
+            cos_rep.SetValue(hi * half_rot + j, cv);
+            sin_rep.SetValue(hi * half_rot + j, sv);
           }
         }
       }
@@ -279,8 +300,14 @@ extern "C" __global__ __aicore__ void nt_ascend_mrope_@TAG@_kernel(
       WaitFlag<HardEvent::S_V>(0);
     }
 
-    process_tensor(gt_q, gt_qo, q_in_place, hq, q_stride0, qo_stride0, t);
-    process_tensor(gt_k, gt_ko, k_in_place, hk, k_stride0, ko_stride0, t);
+    nt_mrope_apply_@TAG@(gt_q, gt_qo, x1_low, x2_low, x1_f, x2_f, t1_f, t2_f,
+                         o1_f, o2_f, cos_rep, sin_rep, tail_low, cp_half,
+                         cp_tail, pad_t, q_in_place, hq, head, rot, half_rot, tail,
+                         q_stride0, qo_stride0, t);
+    nt_mrope_apply_@TAG@(gt_k, gt_ko, x1_low, x2_low, x1_f, x2_f, t1_f, t2_f,
+                         o1_f, o2_f, cos_rep, sin_rep, tail_low, cp_half,
+                         cp_tail, pad_t, k_in_place, hk, head, rot, half_rot, tail,
+                         k_stride0, ko_stride0, t);
   }
 }
 

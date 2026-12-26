@@ -308,8 +308,8 @@ extern "C" __global__ __aicore__ void nt_ascend_recurrent_gdr_@TAG@_kernel(
     } else {
       DataCopyPad(gt_out[o_off], o_low, cp_dv);
     }
-    SetFlag<HardEvent::MTE3_V>(0);
-    WaitFlag<HardEvent::MTE3_V>(0);
+    SetFlag<HardEvent::MTE3_S>(0);
+    WaitFlag<HardEvent::MTE3_S>(0);
   }
 }
 

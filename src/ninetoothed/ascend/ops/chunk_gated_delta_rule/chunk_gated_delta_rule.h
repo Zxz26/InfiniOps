@@ -72,12 +72,6 @@ class Operator<ChunkGatedDeltaRule, Device::Type::kAscend, 9>
     if (cu_seqlens && (q.size(0) != 1 || cu_seqlens->numel() < 2)) {
       return false;
     }
-    const size_t reqs = cu_seqlens ? (cu_seqlens->numel() - 1) : q.size(0);
-    if (!final_state && reqs > 1 && initial_state_indices &&
-        final_state_indices &&
-        initial_state_indices->data() != final_state_indices->data()) {
-      return false;
-    }
     return true;
   }
 

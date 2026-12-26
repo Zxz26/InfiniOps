@@ -40,6 +40,7 @@ extern "C" __global__ __aicore__ void nt_ascend_gdn_gating_@TAG@_kernel(
   TBuf<TPosition::VECCALC> buf_b_f;
   TBuf<TPosition::VECCALC> buf_t1;
   TBuf<TPosition::VECCALC> buf_t2;
+  TBuf<TPosition::VECCALC> buf_ones;
 
   pipe.InitBuffer(buf_alog_low, MAX_HV * (int32_t)sizeof(@TYPE@));
   pipe.InitBuffer(buf_dtb_low, MAX_HV * (int32_t)sizeof(@TYPE@));
@@ -53,6 +54,7 @@ extern "C" __global__ __aicore__ void nt_ascend_gdn_gating_@TAG@_kernel(
   pipe.InitBuffer(buf_b_f, MAX_ELEMS * (int32_t)sizeof(float));
   pipe.InitBuffer(buf_t1, MAX_ELEMS * (int32_t)sizeof(float));
   pipe.InitBuffer(buf_t2, MAX_ELEMS * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_ones, MAX_ELEMS * (int32_t)sizeof(float));
 
   LocalTensor<@TYPE@> alog_low = buf_alog_low.Get<@TYPE@>();
   LocalTensor<@TYPE@> dtb_low = buf_dtb_low.Get<@TYPE@>();
@@ -66,6 +68,7 @@ extern "C" __global__ __aicore__ void nt_ascend_gdn_gating_@TAG@_kernel(
   LocalTensor<float> b_f = buf_b_f.Get<float>();
   LocalTensor<float> t1 = buf_t1.Get<float>();
   LocalTensor<float> t2 = buf_t2.Get<float>();
+  LocalTensor<float> ones_f = buf_ones.Get<float>();
 
   GlobalTensor<@TYPE@> gt_alog;
   GlobalTensor<@TYPE@> gt_a;
@@ -98,8 +101,10 @@ extern "C" __global__ __aicore__ void nt_ascend_gdn_gating_@TAG@_kernel(
   SetFlag<HardEvent::V_S>(0);
   WaitFlag<HardEvent::V_S>(0);
 
-  // Tile -exp(A_log) and dt_bias across tile_r rows for single-shot vector ops.
-  for (int32_t r = 0; r < tile_r; ++r) {
+  // Tile -exp(A_log) and dt_bias across only the needed rows for this core.
+  const int32_t max_rn =
+      (int32_t)((r_end - r_beg) < tile_r ? (r_end - r_beg) : tile_r);
+  for (int32_t r = 0; r < max_rn; ++r) {
     for (int32_t j = 0; j < H; ++j) {
       neg_exp_rep.SetValue(r * H + j, alog_f.GetValue(j));
       dtb_rep.SetValue(r * H + j, dtb_f.GetValue(j));
@@ -107,6 +112,8 @@ extern "C" __global__ __aicore__ void nt_ascend_gdn_gating_@TAG@_kernel(
   }
   SetFlag<HardEvent::S_V>(0);
   WaitFlag<HardEvent::S_V>(0);
+  Duplicate(ones_f, 1.0f, max_rn * H);
+  PipeBarrier<PIPE_V>();
 
   const float inv_beta = 1.0f / beta;
   for (int64_t r0 = r_beg; r0 < r_end; r0 += tile_r) {
@@ -165,14 +172,14 @@ extern "C" __global__ __aicore__ void nt_ascend_gdn_gating_@TAG@_kernel(
     PipeBarrier<PIPE_V>();
     Adds(b_f, b_f, 1.0f, n);
     PipeBarrier<PIPE_V>();
-    Reciprocal(b_f, b_f, n);
+    Div(b_f, ones_f, b_f, n);
 
     SetFlag<HardEvent::V_MTE3>(0);
     WaitFlag<HardEvent::V_MTE3>(0);
     DataCopyPad(gt_g[off], a_f, cp_out);
     DataCopyPad(gt_beta[off], b_f, cp_out);
-    SetFlag<HardEvent::MTE3_V>(0);
-    WaitFlag<HardEvent::MTE3_V>(0);
+    SetFlag<HardEvent::MTE3_S>(0);
+    WaitFlag<HardEvent::MTE3_S>(0);
   }
 }
 

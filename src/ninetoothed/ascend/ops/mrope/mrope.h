@@ -32,7 +32,7 @@ class Operator<Mrope, Device::Type::kAscend, 9> : public Mrope {
       return false;
     }
     if (head <= 0 || head > 512 || rot < 0 || rot > head || rot > 128 ||
-        (rot % 2) != 0) {
+        (rot % 32) != 0) {
       return false;
     }
     if (st < 0 || sh < 0 || sw < 0 || st + sh + sw != rot / 2) {
@@ -44,6 +44,9 @@ class Operator<Mrope, Device::Type::kAscend, 9> : public Mrope {
     }
     if (q.stride(1) != 1 || k.stride(1) != 1 || qo.stride(1) != 1 ||
         ko.stride(1) != 1 || cos.stride(1) != 1 || sin.stride(1) != 1) {
+      return false;
+    }
+    if (q.size(0) > 4096 && (q.data() != qo.data() || k.data() != ko.data())) {
       return false;
     }
     return (p.ndim() == 1 || (p.ndim() == 2 && p.size(0) == 3));

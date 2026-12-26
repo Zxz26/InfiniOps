@@ -60,13 +60,6 @@ class Operator<CausalConv1d, Device::Type::kAscend, 9> : public CausalConv1d {
         !valid_idx(final_state_indices)) {
       return false;
     }
-    const size_t reqs = cu_seqlens ? (cu_seqlens->numel() - 1) : qkv.size(0);
-    // Avoid cross-request read/write aliasing on conv_state in multi-req mode.
-    if (!final_conv_state && reqs > 1 && initial_state_indices &&
-        final_state_indices &&
-        initial_state_indices->data() != final_state_indices->data()) {
-      return false;
-    }
     return true;
   }
 

@@ -20,11 +20,11 @@ extern "C" __global__ __aicore__ void nt_ascend_chunk_gdr_@TAG@_kernel(
     int32_t init_is_i32, int32_t has_final_idx, int32_t final_is_i32,
     int32_t use_final_tensor) {
   constexpr int32_t DK = 128;
-  constexpr int32_t DV_TILE = 32;
+  constexpr int32_t DV_TILE = 64;
   constexpr int32_t TOK_CHUNK = 16;
   constexpr float Q_SCALE = 0.08838834764831845f;
 
-  const int64_t total_work = requests * hv * 4;
+  const int64_t total_work = requests * hv * 2;
   const int64_t blk_idx = GetBlockIdx();
   const int64_t blk_num = GetBlockNum();
   const int64_t per = (total_work + blk_num - 1) / blk_num;
@@ -184,8 +184,8 @@ extern "C" __global__ __aicore__ void nt_ascend_chunk_gdr_@TAG@_kernel(
       (o_s1 >= DV_TILE) && (((o_s1 - DV_TILE) / 16) <= 65535);
 
   for (int64_t w = w_beg; w < w_end; ++w) {
-    const int64_t dv_blk = w % 4;
-    const int64_t tmp = w / 4;
+    const int64_t dv_blk = w % 2;
+    const int64_t tmp = w / 2;
     const int64_t head_v = tmp % hv;
     const int64_t req = tmp / hv;
     const int64_t head_k = head_v / group_ratio;
@@ -313,7 +313,7 @@ extern "C" __global__ __aicore__ void nt_ascend_chunk_gdr_@TAG@_kernel(
       }
       if (v_fast) {
         DataCopy(v_low, gt_v[v_base0 + t * v_s1],
-                 DataCopyParams((uint16_t)cnt, 2, v_gap, 0));
+                 DataCopyParams((uint16_t)cnt, 4, v_gap, 0));
       } else {
         for (int32_t ti = 0; ti < cnt; ++ti) {
           DataCopyPad(v_low[ti * DV_TILE], gt_v[v_base0 + (t + ti) * v_s1],
@@ -419,7 +419,7 @@ extern "C" __global__ __aicore__ void nt_ascend_chunk_gdr_@TAG@_kernel(
         Muls(vnew_f, vnew_f, beta_arr[ti], DV_TILE);
         PipeBarrier<PIPE_V>();
 
-        Brcb(vbcast, vnew_f, 4, BrcbRepeatParams(1, 8));
+        Brcb(vbcast, vnew_f, 8, BrcbRepeatParams(1, 8));
         PipeBarrier<PIPE_V>();
         Mul(prod[0], k_f[ti * DK + 0], vbcast, 64, DV_TILE,
             BinaryRepeatParams(1, 1, 0, 16, 0, 1));
@@ -446,7 +446,7 @@ extern "C" __global__ __aicore__ void nt_ascend_chunk_gdr_@TAG@_kernel(
       WaitFlag<HardEvent::V_MTE3>(0);
       if (o_fast) {
         DataCopy(gt_out[o_base0 + t * o_s1], o_low,
-                 DataCopyParams((uint16_t)cnt, 2, 0, o_gap));
+                 DataCopyParams((uint16_t)cnt, 4, 0, o_gap));
       } else {
         for (int32_t ti = 0; ti < cnt; ++ti) {
           DataCopyPad(gt_out[o_base0 + (t + ti) * o_s1], o_low[ti * DV_TILE],
@@ -476,8 +476,8 @@ extern "C" __global__ __aicore__ void nt_ascend_chunk_gdr_@TAG@_kernel(
         DataCopyPad(gt_state[s_wbase], s_low, cp_s);
       }
     }
-    SetFlag<HardEvent::MTE3_V>(0);
-    WaitFlag<HardEvent::MTE3_V>(0);
+    SetFlag<HardEvent::MTE3_S>(0);
+    WaitFlag<HardEvent::MTE3_S>(0);
   }
 }
 
@@ -494,7 +494,7 @@ extern "C" int launch_nt_ascend_chunk_gdr_@TAG@(
     int32_t init_is_i32, int32_t has_final_idx, int32_t final_is_i32,
     int32_t use_final_tensor, aclrtStream nt_stream) {
   if (requests <= 0 || hv <= 0) return 0;
-  int64_t total_work = requests * hv * 4;
+  int64_t total_work = requests * hv * 2;
   uint32_t blocks = (uint32_t)(total_work > 48 ? 48 : total_work);
   nt_ascend_chunk_gdr_@TAG@_kernel<<<blocks, nullptr, nt_stream>>>(
       (GM_ADDR)(uintptr_t)q_ptr, (GM_ADDR)(uintptr_t)k_ptr,
