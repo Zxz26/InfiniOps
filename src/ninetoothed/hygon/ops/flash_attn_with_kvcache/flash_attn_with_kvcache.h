@@ -31,7 +31,7 @@ struct HygonFlashAttnWithKvcacheTraits {
       if (eff_bound <= 256) {
         return 4;
       }
-      if (eff_bound <= 1536) {
+      if (eff_bound <= 2048) {
         return 8;
       }
       return 16;
