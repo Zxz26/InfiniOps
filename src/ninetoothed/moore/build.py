@@ -78,21 +78,6 @@ MOORE_KERNEL_OVERRIDES = {
         for dtype in ("bf16", "fp16")
     },
     **{
-        f"skinny_gemm_splitk_s{splits}_{dtype}": {
-            "num_warps": 4,
-            "num_stages": 1,
-            "extra_export_kwargs": {"en_wmma": True},
-        }
-        for splits in (4, 8)
-        for dtype in ("bf16", "fp16")
-    },
-    **{
-        f"{stem}_s{splits}_{dtype}": {"num_warps": 2}
-        for stem in ("gemv_splitk", "gemm_reduce")
-        for splits in (4, 8)
-        for dtype in ("bf16", "fp16")
-    },
-    **{
         f"{stem}_{dtype}": {"num_warps": 4}
         for stem in ("fused_add_rms_norm", "rms_norm_8192")
         for dtype in ("bf16", "fp16")
@@ -121,6 +106,32 @@ struct ScratchBackend {
 """
 
 
+def _make_exporter():
+    if sys.version_info[:2] != (3, 11):
+        return moore_aot.export_moore
+
+    import triton
+
+    if not triton.__version__.startswith("3.1."):
+        return moore_aot.export_moore
+
+    from triton.compiler import code_generator
+
+    orig_code = code_generator.ast_to_ttir.__code__
+    counter = [0]
+
+    def _export_py311_safe(*args, **kwargs):
+        # Reset Py3.11 adaptive STORE_ATTR warmup before kernel #52 crashes on
+        # pybind11 `ir.module.context = context` in Triton 3.1 `ast_to_ttir`.
+        counter[0] += 1
+        code_generator.ast_to_ttir.__code__ = orig_code.replace(
+            co_name=f"ast_to_ttir_{counter[0]}"
+        )
+        return moore_aot.export_moore(*args, **kwargs)
+
+    return _export_py311_safe
+
+
 def main(argv):
     if len(argv) != 2:
         raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
@@ -130,20 +141,24 @@ def main(argv):
         sys.path.insert(0, str(ninetoothed_root))
 
     import triton_builder
-    from moore import chunk_gdr_split
+    from moore import chunk_gdr_split, moore_fast_ops
+
+    def _transform(specs, prefix, dtypes):
+        specs = chunk_gdr_split.replace_inv_wu_specs(specs, prefix, dtypes)
+        return moore_fast_ops.replace_moore_fast_specs(specs, prefix, dtypes)
 
     triton_builder.build_platform(
         Path(argv[1]),
         platform="moore",
         aot_module=moore_aot,
-        exporter=moore_aot.export_moore,
+        exporter=_make_exporter(),
         op_names=MOORE_OPS,
         build_script=Path(__file__),
         scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
         extra_export_kwargs={"en_wmma": False},
         kernel_overrides=MOORE_KERNEL_OVERRIDES,
-        spec_transform=chunk_gdr_split.replace_inv_wu_specs,
-        extra_watched=(chunk_gdr_split.__file__,),
+        spec_transform=_transform,
+        extra_watched=(chunk_gdr_split.__file__, moore_fast_ops.__file__),
     )
 
 
