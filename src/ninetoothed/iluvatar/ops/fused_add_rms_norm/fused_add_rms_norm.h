@@ -2,6 +2,8 @@
 #define INFINI_OPS_NINETOOTHED_ILUVATAR_OPS_FUSED_ADD_RMS_NORM_FUSED_ADD_RMS_NORM_H_
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 
 #include "iluvatar_kernels.hpp"
 #include "ninetoothed/ops/fused_add_rms_norm/dispatch.h"
@@ -32,6 +34,15 @@ class Operator<FusedAddRmsNorm, Device::Type::kIluvatar, 9>
           detail::IluvatarFusedAddRmsNormTraits> {
  public:
   using FusedAddRmsNormDispatch::FusedAddRmsNormDispatch;
+
+  static bool supports(Tensor input, Tensor residual,
+                       const std::optional<Tensor> weight, float epsilon) {
+    if (!FusedAddRmsNormDispatch::supports(input, residual, weight, epsilon)) {
+      return false;
+    }
+    const int64_t width = ninetoothed::dim(input, -1);
+    return ninetoothed::count(input) / width >= 256;
+  }
 };
 
 }  // namespace infini::ops

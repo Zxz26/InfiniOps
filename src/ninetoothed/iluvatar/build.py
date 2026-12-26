@@ -1,5 +1,7 @@
 """Generate the single-TU NineToothed Iluvatar Corex kernel library."""
 
+import importlib.util
+import json
 from pathlib import Path
 import sys
 
@@ -133,15 +135,6 @@ OP_CONFIGS = (
         },
     ),
     (
-        "silu_and_mul",
-        {
-            "mode": "tile_2d",
-            "block": 2048,
-            "num_warps": 4,
-            "num_stages": 1,
-        },
-    ),
-    (
         "reshape_and_cache_flash",
         {
             "num_warps": 1,
@@ -151,6 +144,14 @@ OP_CONFIGS = (
 )
 
 
+def _load_local_recipe(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 def main(argv: list[str]) -> None:
     if len(argv) != 2:
         raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
@@ -158,16 +159,66 @@ def main(argv: list[str]) -> None:
     nt_root = Path(__file__).resolve().parent.parent
     if str(nt_root) not in sys.path:
         sys.path.insert(0, str(nt_root))
-    from triton_builder import build_platform
+    import triton_builder
 
-    build_platform(
-        Path(argv[1]),
-        platform="iluvatar",
-        aot_module=iluvatar_aot,
-        exporter=iluvatar_aot.export_iluvatar,
-        op_configs=OP_CONFIGS,
-        build_script=Path(__file__),
-        scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
+    out_dir = Path(argv[1]).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = "nt_iluvatar"
+
+    specs, recipe_paths = triton_builder.collect_kernel_specs(
+        OP_CONFIGS, prefix, triton_builder.DEFAULT_DTYPES
+    )
+    gemm_recipe_path = Path(__file__).resolve().parent / "ops" / "gemm" / "recipe.py"
+    gemm_mod = _load_local_recipe(gemm_recipe_path, "_infiniops_nt_iluvatar_gemm")
+    specs.extend(gemm_mod.kernel_specs(prefix, triton_builder.DEFAULT_DTYPES))
+    watched = [Path(__file__).resolve(), gemm_recipe_path, *recipe_paths]
+
+    stamp_path = out_dir / ".iluvatar_nt_stamp.json"
+    fingerprint = triton_builder._source_fingerprint(iluvatar_aot, watched)
+    if stamp_path.exists():
+        cached = json.loads(stamp_path.read_text(encoding="utf-8"))
+        names = cached.get("kernels", [])
+        if (
+            cached.get("fingerprint") == fingerprint
+            and names
+            and (out_dir / "_triton_aot.hpp").exists()
+            and (out_dir / "iluvatar_aot.hpp").exists()
+            and (out_dir / "iluvatar_kernels.hpp").exists()
+            and (out_dir / "iluvatar_kernels.cpp").exists()
+            and all((out_dir / f"{name}.inc").exists() for name in names)
+        ):
+            return
+
+    kernel_names = []
+    for spec in specs:
+        artifact = triton_builder.lower(
+            spec.layout,
+            spec.application,
+            list(spec.tensors),
+            backend="triton",
+            kernel_name=spec.name,
+            max_num_configs=1,
+        )
+        export_kwargs = {
+            "block": spec.block,
+            "num_warps": spec.num_warps,
+            "num_stages": spec.num_stages,
+            "const_strides": spec.const_strides,
+            "aligned_inputs": spec.aligned_inputs,
+            "divisible_by": spec.divisible_by,
+            "constexpr_params": spec.constexpr_params,
+        }
+        if spec.extra_export_kwargs:
+            export_kwargs.update(spec.extra_export_kwargs)
+        iluvatar_aot.export_iluvatar(artifact, out_dir, **export_kwargs)
+        kernel_names.append(spec.name)
+
+    triton_builder._emit_wrappers(
+        out_dir, "iluvatar", iluvatar_aot, kernel_names, _SCRATCH_BACKEND_CPP
+    )
+    stamp_path.write_text(
+        json.dumps({"fingerprint": fingerprint, "kernels": kernel_names}, indent=2),
+        encoding="utf-8",
     )
 
 

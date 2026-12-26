@@ -24,14 +24,14 @@ struct IluvatarAddTraits {
   static constexpr bool kBroadcastRequire1D = true;
   static constexpr int64_t kMaxTotal = 2147475456;
 
-  static constexpr auto residual_bf16() { return broadcast_bf16(); }
-  static constexpr auto residual_fp16() { return broadcast_fp16(); }
   static constexpr auto broadcast_bf16() {
     return ::ninetoothed::iluvatar::nt_iluvatar_bias_aligned_bf16;
   }
   static constexpr auto broadcast_fp16() {
     return ::ninetoothed::iluvatar::nt_iluvatar_bias_aligned_fp16;
   }
+  static constexpr auto residual_bf16() { return broadcast_bf16(); }
+  static constexpr auto residual_fp16() { return broadcast_fp16(); }
 };
 
 }  // namespace detail

@@ -17,7 +17,7 @@ struct IluvatarFlashAttnVarlenFuncTraits {
   static constexpr int64_t kQTile = 64;
   static constexpr int64_t kTilesPerPage = 4;
   static constexpr int64_t kMinTokens = 16;
-  static constexpr int64_t kMinMaxSeqlenQ = 0;
+  static constexpr int64_t kMinMaxSeqlenQ = 64;
   static constexpr bool kStrictQStride = true;
   static constexpr bool kStrictChecks = false;
 
