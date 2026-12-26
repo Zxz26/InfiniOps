@@ -13,7 +13,7 @@ namespace detail {
 
 struct MetaxGemmBackend {
   static constexpr Device::Type kDevice = Device::Type::kMetax;
-  static constexpr int64_t kMaxM = 16;
+  static constexpr int64_t kMaxM = 0;
   static constexpr int64_t kMinK = 1024;
   static constexpr int64_t kMinN = 256;
   using View = ::ninetoothed::metax::View;

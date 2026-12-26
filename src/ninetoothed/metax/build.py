@@ -51,6 +51,7 @@ def main(argv):
         sys.path.insert(0, str(ninetoothed_root))
 
     import triton_builder
+    from metax import flash_attn_d128
 
     triton_builder.build_platform(
         Path(argv[1]),
@@ -60,6 +61,8 @@ def main(argv):
         op_names=METAX_OPS,
         build_script=Path(__file__),
         scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
+        spec_transform=flash_attn_d128.replace_decode_split_specs,
+        extra_watched=(flash_attn_d128.__file__,),
     )
 
 
