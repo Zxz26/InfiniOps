@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "hygon_kernels.hpp"
 #include "ninetoothed/ops/gemm/dispatch.h"
@@ -13,9 +14,11 @@ namespace detail {
 
 struct HygonGemmBackend {
   static constexpr Device::Type kDevice = Device::Type::kHygon;
-  static constexpr int64_t kMaxM = 16;
-  static constexpr int64_t kMinK = 1024;
-  static constexpr int64_t kMinN = 256;
+  // BW1000: use split-K for wide MLP GEMV; rocBLAS wins for M=16 and lm_head.
+  static constexpr int64_t kMaxM = 1;
+  static constexpr int64_t kMinK = 5120;
+  static constexpr int64_t kMinN = 8192;
+  static constexpr int64_t kMaxN = 17408;
   using View = ::ninetoothed::hygon::View;
   static constexpr auto kGemv4Bf16 =
       ::ninetoothed::hygon::nt_hygon_gemv_splitk_s4_bf16;
@@ -58,6 +61,22 @@ class Operator<Gemm, Device::Type::kHygon, 9>
     : public triton_aot::GemmDispatch<detail::HygonGemmBackend> {
  public:
   using GemmDispatch::GemmDispatch;
+
+  static bool supports(const Config& config, const Tensor a, const Tensor b,
+                       Tensor y) {
+    return GemmDispatch::supports(config, a, b, y) &&
+           y.size(1) <= detail::HygonGemmBackend::kMaxN;
+  }
+
+  static bool supports(const Config& config, const Tensor a, const Tensor b,
+                       const std::optional<Tensor> c,
+                       std::optional<float> alpha, std::optional<float> beta,
+                       std::optional<int> trans_a, std::optional<int> trans_b,
+                       Tensor y) {
+    return GemmDispatch::supports(config, a, b, c, alpha, beta, trans_a,
+                                  trans_b, y) &&
+           y.size(1) <= detail::HygonGemmBackend::kMaxN;
+  }
 };
 
 }  // namespace infini::ops
