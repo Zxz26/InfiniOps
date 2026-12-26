@@ -13,11 +13,16 @@ namespace detail {
 
 struct MooreFlashAttnWithKvcacheBackend {
   static constexpr Device::Type kDevice = Device::Type::kMoore;
+  static constexpr bool kEnableVisionHd72 = true;
   using View = ::ninetoothed::moore::View;
   static constexpr auto kSplit4Bf16 =
       ::ninetoothed::moore::nt_moore_decode_split_hd256_s4_bf16;
   static constexpr auto kSplit4Fp16 =
       ::ninetoothed::moore::nt_moore_decode_split_hd256_s4_fp16;
+  static constexpr auto kSplit8Bf16 =
+      ::ninetoothed::moore::nt_moore_decode_split_hd256_s8_bf16;
+  static constexpr auto kSplit8Fp16 =
+      ::ninetoothed::moore::nt_moore_decode_split_hd256_s8_fp16;
   static constexpr auto kSplit16Bf16 =
       ::ninetoothed::moore::nt_moore_decode_split_hd256_s16_bf16;
   static constexpr auto kSplit16Fp16 =
@@ -26,13 +31,21 @@ struct MooreFlashAttnWithKvcacheBackend {
       ::ninetoothed::moore::nt_moore_decode_merge_hd256_s4_bf16;
   static constexpr auto kMerge4Fp16 =
       ::ninetoothed::moore::nt_moore_decode_merge_hd256_s4_fp16;
+  static constexpr auto kMerge8Bf16 =
+      ::ninetoothed::moore::nt_moore_decode_merge_hd256_s8_bf16;
+  static constexpr auto kMerge8Fp16 =
+      ::ninetoothed::moore::nt_moore_decode_merge_hd256_s8_fp16;
   static constexpr auto kMerge16Bf16 =
       ::ninetoothed::moore::nt_moore_decode_merge_hd256_s16_bf16;
   static constexpr auto kMerge16Fp16 =
       ::ninetoothed::moore::nt_moore_decode_merge_hd256_s16_fp16;
+  static constexpr auto kVisionHd128Bf16 =
+      ::ninetoothed::moore::nt_moore_vision_dense_hd128_bf16;
+  static constexpr auto kVisionHd128Fp16 =
+      ::ninetoothed::moore::nt_moore_vision_dense_hd128_fp16;
 
-  static bool use_s16(int64_t batch, int64_t bound, int64_t) {
-    return (batch <= 4) && (bound == 0 || bound >= 128);
+  static int64_t split_count(int64_t batch, int64_t bound, int64_t) {
+    return (batch <= 4) && (bound == 0 || bound >= 128) ? 16 : 4;
   }
 
   static void* scratch(void* stream, std::size_t bytes) {

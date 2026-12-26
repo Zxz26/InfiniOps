@@ -44,6 +44,7 @@ _TEMPLATE_PATHS = (
     _OPS_DIR / "chunk_gated_delta_rule" / "chunk_gated_delta_rule.ascendc.in",
     _OPS_DIR / "mrope" / "mrope.ascendc.in",
     _OPS_DIR / "flash_attn_with_kvcache" / "paged_decode.ascendc.in",
+    _OPS_DIR / "upsample_bilinear2d" / "upsample_bilinear2d.ascendc.in",
 )
 
 

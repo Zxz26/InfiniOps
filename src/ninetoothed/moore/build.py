@@ -18,6 +18,7 @@ MOORE_OPS = (
     "mul",
     "flash_attn_varlen_func",
     "flash_attn_with_kvcache",
+    "gemm",
 )
 
 # MTT S4000 (mp_22) uses 128-lane warps and 72 KiB shared memory per block:
@@ -65,7 +66,30 @@ MOORE_KERNEL_OVERRIDES = {
             "num_stages": 1,
             "extra_export_kwargs": {"en_wmma": True},
         }
-        for splits in (4, 16)
+        for splits in (4, 8, 16)
+        for dtype in ("bf16", "fp16")
+    },
+    **{
+        f"vision_dense_hd128_{dtype}": {
+            "num_warps": 4,
+            "num_stages": 1,
+            "extra_export_kwargs": {"en_wmma": True},
+        }
+        for dtype in ("bf16", "fp16")
+    },
+    **{
+        f"skinny_gemm_splitk_s{splits}_{dtype}": {
+            "num_warps": 4,
+            "num_stages": 1,
+            "extra_export_kwargs": {"en_wmma": True},
+        }
+        for splits in (4, 8)
+        for dtype in ("bf16", "fp16")
+    },
+    **{
+        f"{stem}_s{splits}_{dtype}": {"num_warps": 2}
+        for stem in ("gemv_splitk", "gemm_reduce")
+        for splits in (4, 8)
         for dtype in ("bf16", "fp16")
     },
     **{

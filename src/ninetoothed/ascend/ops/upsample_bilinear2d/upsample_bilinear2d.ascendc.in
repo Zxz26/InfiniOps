@@ -1,0 +1,333 @@
+// Zero-sync 48-core AscendC UpsampleBilinear2d kernel (BF16/FP16).
+// Supports 4D NCHW tensors with arbitrary non-negative strides (including
+// channel-last transposed pos_nchw [1, 1152, 48, 48] -> [1, 1152, 74, 104]
+// with input.stride(1) == 1 and align_corners=true/false).
+// Peak UB budget: ~53 KiB (< 64 KiB, hardware limit 192 KiB).
+extern "C" __global__ __aicore__ void nt_ascend_upsample_bilinear2d_@TAG@_kernel(
+    GM_ADDR input_gm, GM_ADDR out_gm, int64_t n_dim, int64_t c_dim,
+    int64_t h_in, int64_t w_in, int64_t h_out, int64_t w_out, int64_t is0,
+    int64_t is1, int64_t is2, int64_t is3, int64_t os0, int64_t os1,
+    int64_t os2, int64_t os3, float scale_h, float scale_w,
+    int32_t align_corners) {
+  constexpr int32_t C_TILE = 32;
+  constexpr int32_t W_TILE = 64;
+  constexpr int32_t WIN_CACHE = 128;
+
+  if (n_dim <= 0 || c_dim <= 0 || h_in <= 0 || w_in <= 0 || h_out <= 0 ||
+      w_out <= 0) {
+    return;
+  }
+
+  const int64_t blk_idx = GetBlockIdx();
+  const int64_t blk_num = GetBlockNum();
+
+  TPipe pipe;
+  TBuf<TPosition::VECCALC> buf_in_low;
+  TBuf<TPosition::VECCALC> buf_r0_f;
+  TBuf<TPosition::VECCALC> buf_r1_f;
+  TBuf<TPosition::VECCALC> buf_tmp0;
+  TBuf<TPosition::VECCALC> buf_tmp1;
+  TBuf<TPosition::VECCALC> buf_out_f;
+  TBuf<TPosition::VECCALC> buf_out_low;
+  TBuf<TPosition::VECCALC> buf_pix_low;
+
+  // Total UB: 8 + 16 + 16 + 0.128 + 0.128 + 8 + 4 + 0.128 = 52.4 KiB (< 64 KiB)
+  pipe.InitBuffer(buf_in_low, WIN_CACHE * C_TILE * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_r0_f, WIN_CACHE * C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_r1_f, WIN_CACHE * C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_tmp0, C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_tmp1, C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_out_f, C_TILE * W_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_out_low, C_TILE * W_TILE * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_pix_low, 64 * (int32_t)sizeof(@TYPE@));
+
+  LocalTensor<@TYPE@> ub_in_low = buf_in_low.Get<@TYPE@>();
+  LocalTensor<float> ub_r0_f = buf_r0_f.Get<float>();
+  LocalTensor<float> ub_r1_f = buf_r1_f.Get<float>();
+  LocalTensor<float> ub_tmp0 = buf_tmp0.Get<float>();
+  LocalTensor<float> ub_tmp1 = buf_tmp1.Get<float>();
+  LocalTensor<float> ub_out_f = buf_out_f.Get<float>();
+  LocalTensor<@TYPE@> ub_out_low = buf_out_low.Get<@TYPE@>();
+  LocalTensor<@TYPE@> ub_pix_low = buf_pix_low.Get<@TYPE@>();
+
+  GlobalTensor<@TYPE@> gt_in;
+  GlobalTensor<@TYPE@> gt_out;
+  gt_in.SetGlobalBuffer((__gm__ @TYPE@*)input_gm);
+  gt_out.SetGlobalBuffer((__gm__ @TYPE@*)out_gm);
+
+  DataCopyPadExtParams<@TYPE@> pad_elem{false, 0, 0, (@TYPE@)0};
+
+  // Fast path: channel-contiguous input (is1 == 1, e.g. Qwen3.5 vision pos_nchw)
+  // and contiguous W output (os3 == 1), with w_in <= WIN_CACHE.
+  if (is1 == 1 && os3 == 1 && w_in <= WIN_CACHE) {
+    const int64_t c_blocks = (c_dim + C_TILE - 1) / C_TILE;
+    const int64_t total_work = n_dim * h_out * c_blocks;
+    const int64_t per = (total_work + blk_num - 1) / blk_num;
+    const int64_t w_beg = blk_idx * per;
+    const int64_t w_end = (w_beg + per > total_work) ? total_work : (w_beg + per);
+    if (w_beg >= total_work) return;
+
+    const bool base_aligned = (((uintptr_t)input_gm & 31) == 0);
+    const int64_t w_gap_blks = (is3 - C_TILE) / 16;
+    const bool stride_burst_ok =
+        base_aligned && ((is3 & 15) == 0) && w_gap_blks >= 0 &&
+        w_gap_blks <= 65535;
+
+    for (int64_t work = w_beg; work < w_end; ++work) {
+      const int64_t c_blk = work % c_blocks;
+      const int64_t tmp = work / c_blocks;
+      const int64_t oh = tmp % h_out;
+      const int64_t n = tmp / h_out;
+      const int64_t c0 = c_blk * C_TILE;
+      const int32_t cn =
+          (int32_t)((c_dim - c0) < C_TILE ? (c_dim - c0) : C_TILE);
+
+      float sh = (align_corners != 0)
+                     ? ((float)oh * scale_h)
+                     : (((float)oh + 0.5f) * scale_h - 0.5f);
+      if (sh < 0.0f) sh = 0.0f;
+      int64_t h0 = (int64_t)sh;
+      if (h0 >= h_in) h0 = h_in - 1;
+      int64_t h1 = (h0 + 1 < h_in) ? (h0 + 1) : (h_in - 1);
+      float wh1 = (h0 == h1) ? 0.0f : (sh - (float)h0);
+      float wh0 = 1.0f - wh1;
+
+      const int64_t base_h0 = n * is0 + h0 * is2 + c0;
+      const int64_t base_h1 = n * is0 + h1 * is2 + c0;
+      DataCopyExtParams cp_c{1, (uint32_t)(cn * 2), 0, 0, 0};
+
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      if (stride_burst_ok && cn == C_TILE && ((base_h0 & 15) == 0)) {
+        DataCopy(ub_in_low, gt_in[base_h0],
+                 DataCopyParams((uint16_t)w_in, (uint16_t)(C_TILE * 2 / 32),
+                                (uint16_t)w_gap_blks, 0));
+      } else {
+        for (int64_t wi = 0; wi < w_in; ++wi) {
+          DataCopyPad(ub_in_low[wi * C_TILE], gt_in[base_h0 + wi * is3], cp_c,
+                      pad_elem);
+        }
+      }
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+      Cast(ub_r0_f, ub_in_low, RoundMode::CAST_NONE, (int32_t)(w_in * C_TILE));
+      PipeBarrier<PIPE_V>();
+
+      if (h1 == h0) {
+        Adds(ub_r1_f, ub_r0_f, 0.0f, (int32_t)(w_in * C_TILE));
+        PipeBarrier<PIPE_V>();
+      } else {
+        SetFlag<HardEvent::V_MTE2>(0);
+        WaitFlag<HardEvent::V_MTE2>(0);
+        if (stride_burst_ok && cn == C_TILE && ((base_h1 & 15) == 0)) {
+          DataCopy(ub_in_low, gt_in[base_h1],
+                   DataCopyParams((uint16_t)w_in, (uint16_t)(C_TILE * 2 / 32),
+                                  (uint16_t)w_gap_blks, 0));
+        } else {
+          for (int64_t wi = 0; wi < w_in; ++wi) {
+            DataCopyPad(ub_in_low[wi * C_TILE], gt_in[base_h1 + wi * is3], cp_c,
+                        pad_elem);
+          }
+        }
+        SetFlag<HardEvent::MTE2_V>(0);
+        WaitFlag<HardEvent::MTE2_V>(0);
+        Cast(ub_r1_f, ub_in_low, RoundMode::CAST_NONE, (int32_t)(w_in * C_TILE));
+        PipeBarrier<PIPE_V>();
+      }
+
+      for (int64_t ow_beg = 0; ow_beg < w_out; ow_beg += W_TILE) {
+        const int32_t wn =
+            (int32_t)((w_out - ow_beg) < W_TILE ? (w_out - ow_beg) : W_TILE);
+        for (int32_t wi = 0; wi < wn; ++wi) {
+          const int64_t ow = ow_beg + wi;
+          float sw = (align_corners != 0)
+                         ? ((float)ow * scale_w)
+                         : (((float)ow + 0.5f) * scale_w - 0.5f);
+          if (sw < 0.0f) sw = 0.0f;
+          int64_t w0 = (int64_t)sw;
+          if (w0 >= w_in) w0 = w_in - 1;
+          int64_t w1 = (w0 + 1 < w_in) ? (w0 + 1) : (w_in - 1);
+          float ww1 = (w0 == w1) ? 0.0f : (sw - (float)w0);
+          float ww0 = 1.0f - ww1;
+
+          Muls(ub_tmp0, ub_r0_f[w0 * C_TILE], ww0, C_TILE);
+          Muls(ub_tmp1, ub_r1_f[w0 * C_TILE], ww0, C_TILE);
+          PipeBarrier<PIPE_V>();
+          Axpy(ub_tmp0, ub_r0_f[w1 * C_TILE], ww1, C_TILE);
+          Axpy(ub_tmp1, ub_r1_f[w1 * C_TILE], ww1, C_TILE);
+          PipeBarrier<PIPE_V>();
+          Muls(ub_tmp0, ub_tmp0, wh0, C_TILE);
+          PipeBarrier<PIPE_V>();
+          Axpy(ub_tmp0, ub_tmp1, wh1, C_TILE);
+          SetFlag<HardEvent::V_S>(0);
+          WaitFlag<HardEvent::V_S>(0);
+          for (int32_t ci = 0; ci < cn; ++ci) {
+            ub_out_f.SetValue(ci * W_TILE + wi, ub_tmp0.GetValue(ci));
+          }
+          SetFlag<HardEvent::S_V>(0);
+          WaitFlag<HardEvent::S_V>(0);
+        }
+
+        Cast(ub_out_low, ub_out_f, RoundMode::@ROUND@, cn * W_TILE);
+        SetFlag<HardEvent::V_MTE3>(0);
+        WaitFlag<HardEvent::V_MTE3>(0);
+        DataCopyExtParams cp_out{1, (uint32_t)(wn * 2), 0, 0, 0};
+        for (int32_t ci = 0; ci < cn; ++ci) {
+          const int64_t dst_off =
+              n * os0 + (c0 + ci) * os1 + oh * os2 + ow_beg;
+          DataCopyPad(gt_out[dst_off], ub_out_low[ci * W_TILE], cp_out);
+        }
+        SetFlag<HardEvent::MTE3_S>(0);
+        WaitFlag<HardEvent::MTE3_S>(0);
+      }
+    }
+    return;
+  }
+
+  // General strided path: handles contiguous NCHW (is3 == 1) and arbitrary
+  // non-negative strides / large w_in.
+  constexpr int32_t ROW_CACHE = WIN_CACHE * C_TILE;
+  const int64_t total_rows = n_dim * c_dim * h_out;
+  const int64_t per = (total_rows + blk_num - 1) / blk_num;
+  const int64_t r_beg = blk_idx * per;
+  const int64_t r_end = (r_beg + per > total_rows) ? total_rows : (r_beg + per);
+  if (r_beg >= total_rows) return;
+
+  DataCopyExtParams cp_one{1, 2, 0, 0, 0};
+
+  for (int64_t r = r_beg; r < r_end; ++r) {
+    const int64_t oh = r % h_out;
+    const int64_t tmp = r / h_out;
+    const int64_t c = tmp % c_dim;
+    const int64_t n = tmp / c_dim;
+
+    float sh = (align_corners != 0)
+                   ? ((float)oh * scale_h)
+                   : (((float)oh + 0.5f) * scale_h - 0.5f);
+    if (sh < 0.0f) sh = 0.0f;
+    int64_t h0 = (int64_t)sh;
+    if (h0 >= h_in) h0 = h_in - 1;
+    int64_t h1 = (h0 + 1 < h_in) ? (h0 + 1) : (h_in - 1);
+    float wh1 = (h0 == h1) ? 0.0f : (sh - (float)h0);
+    float wh0 = 1.0f - wh1;
+
+    const int64_t in_nc = n * is0 + c * is1;
+    const bool cached_row = (is3 == 1 && w_in <= ROW_CACHE);
+    if (cached_row) {
+      DataCopyExtParams cp_row{1, (uint32_t)(w_in * 2), 0, 0, 0};
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      DataCopyPad(ub_in_low, gt_in[in_nc + h0 * is2], cp_row, pad_elem);
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+      Cast(ub_r0_f, ub_in_low, RoundMode::CAST_NONE, (int32_t)w_in);
+      PipeBarrier<PIPE_V>();
+      if (h1 == h0) {
+        Adds(ub_r1_f, ub_r0_f, 0.0f, (int32_t)w_in);
+        PipeBarrier<PIPE_V>();
+      } else {
+        SetFlag<HardEvent::V_MTE2>(0);
+        WaitFlag<HardEvent::V_MTE2>(0);
+        DataCopyPad(ub_in_low, gt_in[in_nc + h1 * is2], cp_row, pad_elem);
+        SetFlag<HardEvent::MTE2_V>(0);
+        WaitFlag<HardEvent::MTE2_V>(0);
+        Cast(ub_r1_f, ub_in_low, RoundMode::CAST_NONE, (int32_t)w_in);
+        PipeBarrier<PIPE_V>();
+      }
+      SetFlag<HardEvent::V_S>(0);
+      WaitFlag<HardEvent::V_S>(0);
+    }
+
+    for (int64_t ow_beg = 0; ow_beg < w_out; ow_beg += W_TILE) {
+      const int32_t wn =
+          (int32_t)((w_out - ow_beg) < W_TILE ? (w_out - ow_beg) : W_TILE);
+      for (int32_t wi = 0; wi < wn; ++wi) {
+        const int64_t ow = ow_beg + wi;
+        float sw = (align_corners != 0)
+                       ? ((float)ow * scale_w)
+                       : (((float)ow + 0.5f) * scale_w - 0.5f);
+        if (sw < 0.0f) sw = 0.0f;
+        int64_t w0 = (int64_t)sw;
+        if (w0 >= w_in) w0 = w_in - 1;
+        int64_t w1 = (w0 + 1 < w_in) ? (w0 + 1) : (w_in - 1);
+        float ww1 = (w0 == w1) ? 0.0f : (sw - (float)w0);
+        float ww0 = 1.0f - ww1;
+
+        float v00 = 0.0f;
+        float v01 = 0.0f;
+        float v10 = 0.0f;
+        float v11 = 0.0f;
+        if (cached_row) {
+          v00 = ub_r0_f.GetValue((int32_t)w0);
+          v01 = ub_r0_f.GetValue((int32_t)w1);
+          v10 = ub_r1_f.GetValue((int32_t)w0);
+          v11 = ub_r1_f.GetValue((int32_t)w1);
+        } else {
+          SetFlag<HardEvent::S_MTE2>(0);
+          WaitFlag<HardEvent::S_MTE2>(0);
+          DataCopyPad(ub_pix_low[0], gt_in[in_nc + h0 * is2 + w0 * is3], cp_one,
+                      pad_elem);
+          DataCopyPad(ub_pix_low[16], gt_in[in_nc + h0 * is2 + w1 * is3],
+                      cp_one, pad_elem);
+          DataCopyPad(ub_pix_low[32], gt_in[in_nc + h1 * is2 + w0 * is3],
+                      cp_one, pad_elem);
+          DataCopyPad(ub_pix_low[48], gt_in[in_nc + h1 * is2 + w1 * is3],
+                      cp_one, pad_elem);
+          SetFlag<HardEvent::MTE2_V>(0);
+          WaitFlag<HardEvent::MTE2_V>(0);
+          Cast(ub_tmp0, ub_pix_low, RoundMode::CAST_NONE, 32);
+          Cast(ub_tmp1, ub_pix_low[32], RoundMode::CAST_NONE, 32);
+          SetFlag<HardEvent::V_S>(0);
+          WaitFlag<HardEvent::V_S>(0);
+          v00 = ub_tmp0.GetValue(0);
+          v01 = ub_tmp0.GetValue(16);
+          v10 = ub_tmp1.GetValue(0);
+          v11 = ub_tmp1.GetValue(16);
+        }
+        const float val =
+            wh0 * (ww0 * v00 + ww1 * v01) + wh1 * (ww0 * v10 + ww1 * v11);
+        ub_out_f.SetValue(wi, val);
+      }
+
+      SetFlag<HardEvent::S_V>(0);
+      WaitFlag<HardEvent::S_V>(0);
+      Cast(ub_out_low, ub_out_f, RoundMode::@ROUND@, W_TILE);
+      SetFlag<HardEvent::V_MTE3>(0);
+      WaitFlag<HardEvent::V_MTE3>(0);
+      if (os3 == 1) {
+        DataCopyExtParams cp_out{1, (uint32_t)(wn * 2), 0, 0, 0};
+        DataCopyPad(gt_out[n * os0 + c * os1 + oh * os2 + ow_beg], ub_out_low,
+                    cp_out);
+      } else {
+        for (int32_t wi = 0; wi < wn; ++wi) {
+          DataCopyPad(gt_out[n * os0 + c * os1 + oh * os2 + (ow_beg + wi) * os3],
+                      ub_out_low[wi], cp_one);
+        }
+      }
+      SetFlag<HardEvent::MTE3_S>(0);
+      WaitFlag<HardEvent::MTE3_S>(0);
+    }
+  }
+}
+
+extern "C" int launch_nt_ascend_upsample_bilinear2d_@TAG@(
+    int64_t input_ptr, int64_t out_ptr, int64_t n_dim, int64_t c_dim,
+    int64_t h_in, int64_t w_in, int64_t h_out, int64_t w_out, int64_t is0,
+    int64_t is1, int64_t is2, int64_t is3, int64_t os0, int64_t os1,
+    int64_t os2, int64_t os3, float scale_h, float scale_w,
+    int32_t align_corners, aclrtStream nt_stream) {
+  if (n_dim <= 0 || c_dim <= 0 || h_in <= 0 || w_in <= 0 || h_out <= 0 ||
+      w_out <= 0) {
+    return 0;
+  }
+  const int64_t total_work =
+      (is1 == 1 && os3 == 1 && w_in <= 128)
+          ? (n_dim * h_out * ((c_dim + 31) / 32))
+          : (n_dim * c_dim * h_out);
+  uint32_t blocks = (uint32_t)(total_work > 48 ? 48 : total_work);
+  nt_ascend_upsample_bilinear2d_@TAG@_kernel<<<blocks, nullptr, nt_stream>>>(
+      (GM_ADDR)(uintptr_t)input_ptr, (GM_ADDR)(uintptr_t)out_ptr, n_dim, c_dim,
+      h_in, w_in, h_out, w_out, is0, is1, is2, is3, os0, os1, os2, os3,
+      scale_h, scale_w, align_corners);
+  return 0;
+}

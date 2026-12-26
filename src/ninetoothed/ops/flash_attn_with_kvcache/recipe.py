@@ -1,14 +1,19 @@
-"""Zero-sync Split-KV paged causal GQA Decode recipe for head_dim=256, page=256.
+"""Zero-sync Split-KV paged causal GQA Decode (hd=256) and dense Vision (hd<=128).
 
-Input layout and formula:
-  - query:           [B, 1, num_heads, 256] (dynamic q_s0, q_s2, stride(-1)=1)
-  - k_cache, v_cache:[num_blocks, 256, num_kv_heads, 256] (dynamic strides, stride(-1)=1)
-  - block_table:     [B, table_pitch] int32 contiguous physical page IDs
-  - cache_seqlens:   [B] int32 contiguous active KV lengths (read on GPU, zero sync)
-  - out:             [B, 1, num_heads, 256] (dynamic o_s0, o_s2, stride(-1)=1)
-  - Supports dynamic GQA group_ratio = num_heads // num_kv_heads in [1, 16]
-    (e.g. 6Q/1KV at TP=4, 12Q/2KV at TP=2, 24Q/4KV at TP=1) via two-stage
-    Split-KV (S in {4, 16}) with compact ~40 KiB SMEM tiles.
+Input layouts and formulas:
+  1. Paged causal decode (head_dim=256, page_size=256):
+     - query:           [B, 1, num_heads, 256] (dynamic q_s0, q_s2, stride(-1)=1)
+     - k_cache, v_cache:[num_blocks, 256, num_kv_heads, 256] (stride(-1)=1)
+     - block_table:     [B, table_pitch] int32 contiguous physical page IDs
+     - cache_seqlens:   [B] int32 contiguous active KV lengths (zero host sync)
+     - out:             [B, 1, num_heads, 256] (dynamic o_s0, o_s2, stride(-1)=1)
+     - Supports dynamic GQA group_ratio = num_heads // num_kv_heads in [1, 16]
+       via two-stage Split-KV (S in {4, 8, 16}) with compact ~40 KiB SMEM tiles.
+  2. Non-paged non-causal dense attention (head_dim <= 128, e.g. vision hd=72):
+     - query:           [B, Sq, num_heads, D] (stride(-1)=1)
+     - key, value:      [B, Sk, num_kv_heads, D] (stride(-1)=1)
+     - out:             [B, Sq, num_heads, D] (stride(-1)=1)
+     - Pads head_dim to 128 for tl.dot with 32x32x128 (~24 KiB SMEM) tiles.
 """
 
 import ninetoothed as nt
@@ -217,6 +222,52 @@ def decode_split_hd256_s4(
     )
 
 
+def decode_split_hd256_s8(
+    query,
+    k_cache,
+    v_cache,
+    block_table,
+    cache_seqlens,
+    partial_out,
+    lse_out,
+    table_pitch,
+    num_heads,
+    num_kv_heads,
+    q_s0,
+    q_s2,
+    k_s0,
+    k_s1,
+    k_s2,
+    v_s0,
+    v_s1,
+    v_s2,
+    scale,
+):
+    _decode_split_hd256_body(
+        query,
+        k_cache,
+        v_cache,
+        block_table,
+        cache_seqlens,
+        partial_out,
+        lse_out,
+        table_pitch,
+        num_heads,
+        num_kv_heads,
+        q_s0,
+        q_s2,
+        k_s0,
+        k_s1,
+        k_s2,
+        v_s0,
+        v_s1,
+        v_s2,
+        scale,
+        8,
+        7,
+    )
+
+
 def decode_split_hd256_s16(
     query,
     k_cache,
@@ -353,6 +404,27 @@ def decode_merge_hd256_s4(
     )
 
 
+def decode_merge_hd256_s8(
+    partial_in,
+    lse_in,
+    out,
+    num_heads,
+    num_kv_heads,
+    o_s0,
+    o_s2,
+):
+    _decode_merge_hd256_body(
+        partial_in,
+        lse_in,
+        out,
+        num_heads,
+        num_kv_heads,
+        o_s0,
+        o_s2,
+        8,
+    )
+
+
 def decode_merge_hd256_s16(
     partial_in,
     lse_in,
@@ -374,21 +446,169 @@ def decode_merge_hd256_s16(
     )
 
 
+def vision_dense_hd128_layout(
+    query,
+    key,
+    value,
+    out,
+    sq,
+    sk,
+    num_heads,
+    num_kv_heads,
+    head_dim,
+    q_s0,
+    q_s1,
+    q_s2,
+    k_s0,
+    k_s1,
+    k_s2,
+    v_s0,
+    v_s1,
+    v_s2,
+    o_s0,
+    o_s1,
+    o_s2,
+    scale,
+):
+    return (
+        query.tile((1,)),
+        key.tile((1,)),
+        value.tile((1,)),
+        out.tile((1,)),
+        sq,
+        sk,
+        num_heads,
+        num_kv_heads,
+        head_dim,
+        q_s0,
+        q_s1,
+        q_s2,
+        k_s0,
+        k_s1,
+        k_s2,
+        v_s0,
+        v_s1,
+        v_s2,
+        o_s0,
+        o_s1,
+        o_s2,
+        scale,
+    )
+
+
+def vision_dense_hd128_app(
+    query,
+    key,
+    value,
+    out,
+    sq,
+    sk,
+    num_heads,
+    num_kv_heads,
+    head_dim,
+    q_s0,
+    q_s1,
+    q_s2,
+    k_s0,
+    k_s1,
+    k_s2,
+    v_s0,
+    v_s1,
+    v_s2,
+    o_s0,
+    o_s1,
+    o_s2,
+    scale,
+):
+    pid = ntl.program_id(0)
+    q_blocks = (sq + 31) // 32
+    q_start = (pid % q_blocks) * 32
+    bh = pid // q_blocks
+    batch_idx = bh // num_heads
+    head_idx = bh % num_heads
+    group_ratio = num_heads // num_kv_heads
+    kv_head = head_idx // group_ratio
+
+    q_rows = q_start + ntl.arange(0, 32)
+    q_mask = q_rows < sq
+    kv_cols = ntl.arange(0, 32)
+    d128 = ntl.arange(0, 128)
+    d_mask = d128 < head_dim
+
+    q_tile = ntl.load(
+        query.source.data_ptr()
+        + batch_idx * q_s0
+        + q_rows[:, None] * q_s1
+        + head_idx * q_s2
+        + d128[None, :],
+        q_mask[:, None] & d_mask[None, :],
+        0.0,
+    )
+
+    running_max = ntl.full((32,), -1e20, dtype=ntl.float32)
+    running_sum = ntl.zeros((32,), dtype=ntl.float32)
+    acc = ntl.zeros((32, 128), dtype=ntl.float32)
+
+    k_base = batch_idx * k_s0 + kv_head * k_s2
+    v_base = batch_idx * v_s0 + kv_head * v_s2
+    num_k_tiles = (sk + 31) // 32
+
+    for kt_idx in range(0, num_k_tiles):
+        k_pos = kt_idx * 32
+        k_cols = k_pos + kv_cols
+        k_valid = k_cols < sk
+        k_tile_t = ntl.load(
+            key.source.data_ptr() + k_base + k_cols[None, :] * k_s1 + d128[:, None],
+            d_mask[:, None] & k_valid[None, :],
+            0.0,
+        )
+        v_tile = ntl.load(
+            value.source.data_ptr() + v_base + k_cols[:, None] * v_s1 + d128[None, :],
+            k_valid[:, None] & d_mask[None, :],
+            0.0,
+        )
+
+        scores = ntl.where(k_valid[None, :], ntl.dot(q_tile, k_tile_t) * scale, -1e20)
+        new_max = ntl.maximum(running_max, ntl.max(scores, 1))
+        probs = ntl.where(
+            k_valid[None, :],
+            ntl.exp2((scores - new_max[:, None]) * 1.44269504089),
+            0.0,
+        )
+        rescale = ntl.exp2((running_max - new_max) * 1.44269504089)
+        acc = acc * rescale[:, None] + ntl.dot(probs.to(query.dtype), v_tile)
+        running_sum = running_sum * rescale + ntl.sum(probs, 1)
+        running_max = new_max
+
+    out_tile = acc / ntl.maximum(running_sum, 1e-20)[:, None]
+    ntl.store(
+        out.source.data_ptr()
+        + batch_idx * o_s0
+        + q_rows[:, None] * o_s1
+        + head_idx * o_s2
+        + d128[None, :],
+        out_tile.to(out.dtype),
+        q_mask[:, None] & d_mask[None, :],
+    )
+
+
 _SPLIT_APPS = {
     4: decode_split_hd256_s4,
+    8: decode_split_hd256_s8,
     16: decode_split_hd256_s16,
 }
 
 _MERGE_APPS = {
     4: decode_merge_hd256_s4,
+    8: decode_merge_hd256_s8,
     16: decode_merge_hd256_s16,
 }
 
 
 def kernel_specs(prefix: str, dtypes) -> list[KernelSpec]:
-    """Return BF16/FP16 Split-KV paged decode (S=4 & S=16, head_dim=256) specs."""
+    """Return Split-KV paged decode (S=4/8/16, hd=256) and dense vision (hd<=128) specs."""
     specs = []
-    for num_splits in (4, 16):
+    for num_splits in (4, 8, 16):
         split_app = _SPLIT_APPS[num_splits]
         merge_app = _MERGE_APPS[num_splits]
         for nt_dtype, suffix in dtypes:
@@ -443,4 +663,23 @@ def kernel_specs(prefix: str, dtypes) -> list[KernelSpec]:
                     },
                 )
             )
+    for nt_dtype, suffix in dtypes:
+        specs.append(
+            KernelSpec(
+                name=f"{prefix}_vision_dense_hd128_{suffix}",
+                layout=vision_dense_hd128_layout,
+                application=vision_dense_hd128_app,
+                tensors=(
+                    _t1(nt_dtype),
+                    _t1(nt_dtype),
+                    _t1(nt_dtype),
+                    _t1(nt_dtype),
+                    *(_s64() for _ in range(17)),
+                    _sf32(),
+                ),
+                num_warps=4,
+                num_stages=1,
+                aligned_inputs=(0, 1, 2, 3),
+            )
+        )
     return specs
