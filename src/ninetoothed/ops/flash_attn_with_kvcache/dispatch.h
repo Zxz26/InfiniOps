@@ -178,8 +178,8 @@ class FlashAttnWithKvcacheDispatch : public FlashAttnWithKvcache {
           config_ptr_ ? static_cast<int64_t>(
                             FlashAttnWithKvcacheConfig::BoundFrom(*config_ptr_))
                       : 0;
-      const bool use_s16 = Traits::use_s16(batch, bound, table_pitch);
-      const int64_t split_count = use_s16 ? 16 : 4;
+      const int64_t split_count =
+          Traits::select_splits(batch, bound, table_pitch);
       const int64_t programs = batch * kv_heads * split_count;
       const int64_t q_pitch = q.stride(0);
 
@@ -193,8 +193,8 @@ class FlashAttnWithKvcacheDispatch : public FlashAttnWithKvcache {
       };
 
       launch_by_dtype<typename Traits::View>(
-          Traits::split_bf16(kv_heads, use_s16),
-          Traits::split_fp16(kv_heads, use_s16), q,
+          Traits::split_bf16(kv_heads, split_count),
+          Traits::split_fp16(kv_heads, split_count), q,
           static_cast<uint64_t>(programs), stream_,
           {ptr_slot(q), ptr_slot(k_cache), ptr_slot(v_cache),
            ptr_slot(*block_table), ptr_slot(*cache_seqlens), Arg{&table_pitch},
@@ -202,7 +202,7 @@ class FlashAttnWithKvcacheDispatch : public FlashAttnWithKvcache {
            Arg{stats, {programs, 7, 1}, {7, 1, 1}}});
 
       launch_by_dtype<typename Traits::View>(
-          Traits::merge_bf16(use_s16), Traits::merge_fp16(use_s16), q,
+          Traits::merge_bf16(split_count), Traits::merge_fp16(split_count), q,
           static_cast<uint64_t>(batch * q_heads), stream_,
           {Arg{partial, {batch * q_heads, 128}, {0, 0}},
            Arg{stats, {batch * q_heads, 128}, {0, 0}},

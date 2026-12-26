@@ -125,6 +125,29 @@ OP_CONFIGS = (
             "divisible_strides": False,
         },
     ),
+    (
+        "fused_add_rms_norm",
+        {
+            "num_warps": 4,
+            "num_stages": 1,
+        },
+    ),
+    (
+        "silu_and_mul",
+        {
+            "mode": "tile_2d",
+            "block": 2048,
+            "num_warps": 4,
+            "num_stages": 1,
+        },
+    ),
+    (
+        "reshape_and_cache_flash",
+        {
+            "num_warps": 1,
+            "num_stages": 1,
+        },
+    ),
 )
 
 

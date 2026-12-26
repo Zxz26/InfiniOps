@@ -59,10 +59,27 @@ OP_CONFIGS = (
         {
             "schedule": "strided",
             "kv_heads_list": (4,),
-            "split_configs": ((4, 2), (16, 2)),
+            "split_configs": ((4, 2, 64, 1), (8, 2, 64, 1), (16, 2, 32, 2)),
             "merge_warps": 2,
             "split_aligned": (0, 1, 2, 7, 8),
             "merge_aligned": (0, 1, 2),
+        },
+    ),
+    (
+        "gemm",
+        {
+            "block_n": 64,
+            "split_configs": ((4, 4), (8, 4)),
+            "num_stages": 2,
+            "reduce_warps": 1,
+            "reduce_stages": 1,
+        },
+    ),
+    (
+        "reshape_and_cache_flash",
+        {
+            "num_warps": 1,
+            "num_stages": 1,
         },
     ),
     (

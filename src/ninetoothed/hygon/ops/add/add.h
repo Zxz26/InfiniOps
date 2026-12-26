@@ -18,7 +18,7 @@ struct HygonAddTraits {
       ninetoothed::AddBroadcastMode::kTile2D;
   static constexpr int64_t kResidualBlock = 2048;
   static constexpr int64_t kBroadcastBlock = 2048;
-  static constexpr int64_t kResidualMinTotal = 131072;
+  static constexpr int64_t kResidualMinTotal = 3584;
   static constexpr bool kResidualCheckTotalDiv16 = false;
   static constexpr int64_t kBroadcastMinTotal = 131072;
   static constexpr bool kBroadcastRequire1D = false;

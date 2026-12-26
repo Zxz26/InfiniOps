@@ -17,7 +17,7 @@ struct HygonSiluAndMulTraits {
       ninetoothed::SiluAndMulMode::kTile2D;
   static constexpr int64_t kBlock = 4096;
   static constexpr int64_t kMinHalfWidth = 1024;
-  static constexpr int64_t kMinRows = 32;
+  static constexpr int64_t kMinRows = 1;
   static constexpr bool kAllowRow16Wide = false;
   static constexpr int64_t kMaxInputElems = 0;
 

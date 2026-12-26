@@ -13,7 +13,7 @@ namespace detail {
 struct HygonRotaryEmbeddingTraits {
   static constexpr Device::Type kDevice = Device::Type::kHygon;
   using View = ::ninetoothed::hygon::View;
-  static constexpr int64_t kMaxTokens = 4;
+  static constexpr int64_t kMaxTokens = 32;
   static constexpr bool kAllow2DPositions = true;
   static constexpr bool kAllow2DQK = true;
   static constexpr bool kCheckOffsetInverse = true;

@@ -26,7 +26,14 @@ struct IluvatarFlashAttnWithKvcacheTraits {
     return bound == 0 || bound >= 32;
   }
 
-  static bool use_s16(int64_t batch, int64_t, int64_t) { return batch <= 4; }
+  static int64_t select_splits(int64_t batch, int64_t bound,
+                               int64_t table_pitch) {
+    if (batch <= 4) {
+      const int64_t eff_bound = (bound > 0) ? bound : table_pitch * 256;
+      return (eff_bound >= 512) ? 16 : 4;
+    }
+    return 4;
+  }
 
   static float* scratch(void* stream, std::size_t needed_floats) {
     return static_cast<float*>(::ninetoothed::iluvatar::iluvatar_scratch(
@@ -34,7 +41,8 @@ struct IluvatarFlashAttnWithKvcacheTraits {
   }
 
   static ninetoothed::TritonKernelFn<View> split_bf16(int64_t kv_heads,
-                                                      bool s16) {
+                                                      int64_t splits) {
+    const bool s16 = (splits == 16);
     if (kv_heads == 2) {
       return s16 ? ::ninetoothed::iluvatar::
                        nt_iluvatar_decode_split_kv2_s16_bf16
@@ -45,7 +53,8 @@ struct IluvatarFlashAttnWithKvcacheTraits {
                : ::ninetoothed::iluvatar::nt_iluvatar_decode_split_kv4_s4_bf16;
   }
   static ninetoothed::TritonKernelFn<View> split_fp16(int64_t kv_heads,
-                                                      bool s16) {
+                                                      int64_t splits) {
+    const bool s16 = (splits == 16);
     if (kv_heads == 2) {
       return s16 ? ::ninetoothed::iluvatar::
                        nt_iluvatar_decode_split_kv2_s16_fp16
@@ -55,12 +64,14 @@ struct IluvatarFlashAttnWithKvcacheTraits {
     return s16 ? ::ninetoothed::iluvatar::nt_iluvatar_decode_split_kv4_s16_fp16
                : ::ninetoothed::iluvatar::nt_iluvatar_decode_split_kv4_s4_fp16;
   }
-  static ninetoothed::TritonKernelFn<View> merge_bf16(bool s16) {
-    return s16 ? ::ninetoothed::iluvatar::nt_iluvatar_decode_merge_s16_bf16
+  static ninetoothed::TritonKernelFn<View> merge_bf16(int64_t splits) {
+    return (splits == 16)
+               ? ::ninetoothed::iluvatar::nt_iluvatar_decode_merge_s16_bf16
                : ::ninetoothed::iluvatar::nt_iluvatar_decode_merge_s4_bf16;
   }
-  static ninetoothed::TritonKernelFn<View> merge_fp16(bool s16) {
-    return s16 ? ::ninetoothed::iluvatar::nt_iluvatar_decode_merge_s16_fp16
+  static ninetoothed::TritonKernelFn<View> merge_fp16(int64_t splits) {
+    return (splits == 16)
+               ? ::ninetoothed::iluvatar::nt_iluvatar_decode_merge_s16_fp16
                : ::ninetoothed::iluvatar::nt_iluvatar_decode_merge_s4_fp16;
   }
   static ninetoothed::TritonKernelFn<View> vision_bf16() {

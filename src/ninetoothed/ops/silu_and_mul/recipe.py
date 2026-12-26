@@ -6,22 +6,42 @@ import ninetoothed.language as ntl
 from triton_builder import KernelSpec
 
 
-def _make_ptr_silu_and_mul():
+def _make_ptr_layout(block: int):
     def layout(src, half_width, out):
-        return src.tile((1, 2048)), half_width, out.tile((1, 2048))
+        return src.tile((1, block)), half_width, out.tile((1, block))
 
-    def app(src, half_width, out):
-        pid = ntl.program_id(0)
-        tiles_per_row = (half_width + 2047) // 2048
-        row = pid // tiles_per_row
-        col = (pid % tiles_per_row) * 2048 + ntl.arange(0, 2048)
-        safe_col = ntl.minimum(col, half_width - 1)
-        row_base = src.source.data_ptr() + row * (2 * half_width)
-        gate = ntl.load(row_base + safe_col).to(ntl.float32)
-        up = ntl.load(row_base + half_width + safe_col).to(ntl.float32)
-        out = ((gate / (1.0 + ntl.exp(-gate))) * up).to(out.dtype)[None, :]
+    return layout
 
-    return layout, app
+
+def _ptr_silu_body(src, half_width, out, block, block_minus_1):
+    pid = ntl.program_id(0)
+    tiles_per_row = (half_width + block_minus_1) // block
+    row = pid // tiles_per_row
+    col = (pid % tiles_per_row) * block + ntl.arange(0, block)
+    safe_col = ntl.minimum(col, half_width - 1)
+    row_base = src.source.data_ptr() + row * (2 * half_width)
+    gate = ntl.load(row_base + safe_col).to(ntl.float32)
+    up = ntl.load(row_base + half_width + safe_col).to(ntl.float32)
+    out = ((gate / (1.0 + ntl.exp(-gate))) * up).to(out.dtype)[None, :]
+
+
+def _ptr_silu_512(src, half_width, out):
+    _ptr_silu_body(src, half_width, out, 512, 511)
+
+
+def _ptr_silu_1024(src, half_width, out):
+    _ptr_silu_body(src, half_width, out, 1024, 1023)
+
+
+def _ptr_silu_2048(src, half_width, out):
+    _ptr_silu_body(src, half_width, out, 2048, 2047)
+
+
+_PTR_SILU_APPS = {
+    512: _ptr_silu_512,
+    1024: _ptr_silu_1024,
+    2048: _ptr_silu_2048,
+}
 
 
 def _make_tile_silu_and_mul(block: int):
@@ -47,7 +67,10 @@ def kernel_specs(
 ) -> list[KernelSpec]:
     """Return BF16/FP16 SiluAndMul KernelSpecs."""
     if mode == "ptr_2d":
-        layout, app = _make_ptr_silu_and_mul()
+        if block not in _PTR_SILU_APPS:
+            raise ValueError(f"Unsupported ptr_2d SiluAndMul block: {block}")
+        layout = _make_ptr_layout(block)
+        app = _PTR_SILU_APPS[block]
     elif mode == "tile_2d":
         layout, app = _make_tile_silu_and_mul(block)
     else:

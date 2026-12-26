@@ -2,8 +2,8 @@
 
 Covers two attention paths under `FlashAttnWithKvcache`:
   1. Split-KV paged causal GQA decode + merge (7 Q heads per KV head, head_dim=128,
-     page_size=256, num_splits in {4, 16}), supporting strided (Hygon/MetaX/Moore)
-     and contiguous (Iluvatar) tile schedules.
+     page_size=256, num_splits in {4, 8, 16}, block_n in {32, 64}), supporting
+     strided (Hygon/MetaX/Moore) and contiguous (Iluvatar) tile schedules.
   2. Dense non-causal SigLIP vision attention (16 heads x 72 head_dim, packed QKV
      token stride 3456), supporting declarative 64x32 (Iluvatar) and explicit
      128x32 WMMA (Moore) variants.
@@ -53,6 +53,8 @@ def _split_decode_strided_body(
     programs_per_batch,
     num_splits_minus_1,
     kv_tok_stride,
+    block_n,
+    block_n_minus_1,
 ):
     pid = ntl.program_id(0)
     batch_idx = pid // programs_per_batch
@@ -60,7 +62,7 @@ def _split_decode_strided_body(
     split = pid % num_splits
     rows = ntl.arange(0, 16)
     ds = ntl.arange(0, 128)
-    cols = ntl.arange(0, 32)
+    cols = ntl.arange(0, block_n)
     length = ntl.load(lens.source.data_ptr() + batch_idx)
     query = ntl.load(
         q.source.data_ptr()
@@ -73,11 +75,11 @@ def _split_decode_strided_body(
     peak = ntl.full((16,), -1e20, dtype=ntl.float32)
     den = ntl.zeros((16,), dtype=ntl.float32)
     acc = ntl.zeros((16, 128), dtype=ntl.float32)
-    total_tiles = (length + 31) // 32
+    total_tiles = (length + block_n_minus_1) // block_n
     steps = ntl.maximum(0, (total_tiles + num_splits_minus_1 - split) // num_splits)
     for step in range(0, steps):
         tile_idx = split + step * num_splits
-        pos = tile_idx * 32
+        pos = tile_idx * block_n
         page_id = ntl.load(tab.source.data_ptr() + batch_idx * pitch + pos // 256).to(
             ntl.int64
         )
@@ -129,6 +131,9 @@ def _split_decode_contiguous_body(
     num_splits,
     programs_per_batch,
     kv_tok_stride,
+    block_n,
+    block_n_minus_1,
+    tiles_per_page,
 ):
     pid = ntl.program_id(0)
     batch_idx = pid // programs_per_batch
@@ -136,7 +141,7 @@ def _split_decode_contiguous_body(
     split = pid % num_splits
     rows = ntl.arange(0, 16)
     ds = ntl.arange(0, 128)
-    cols = ntl.arange(0, 32)
+    cols = ntl.arange(0, block_n)
     length = ntl.load(lens.source.data_ptr() + batch_idx)
     query = ntl.load(
         q.source.data_ptr()
@@ -149,17 +154,17 @@ def _split_decode_contiguous_body(
     peak = ntl.full((16,), -1e20, dtype=ntl.float32)
     den = ntl.zeros((16,), dtype=ntl.float32)
     acc = ntl.zeros((16, 128), dtype=ntl.float32)
-    total_tiles = (length + 31) // 32
+    total_tiles = (length + block_n_minus_1) // block_n
     tiles_per_split = (total_tiles + num_splits - 1) // num_splits
     start_tile = split * tiles_per_split
     end_tile = ntl.minimum(start_tile + tiles_per_split, total_tiles)
     for tile_idx in range(start_tile, end_tile):
-        page = tile_idx // 8
+        page = tile_idx // tiles_per_page
         page_id = ntl.load(tab.source.data_ptr() + batch_idx * pitch + page).to(
             ntl.int64
         )
         base = (page_id * 256 * kv_heads + head) * 128
-        offsets = (tile_idx % 8) * 32 + cols
+        offsets = (tile_idx % tiles_per_page) * block_n + cols
         kt = ntl.load(
             k.source.data_ptr() + base + ds[:, None] + offsets[None, :] * kv_tok_stride
         )
@@ -192,49 +197,133 @@ def _split_decode_contiguous_body(
     lse = (lse_vec[:, None] + ntl.zeros((16, 128), dtype=ntl.float32)).to(lse.dtype)
 
 
-def _split_strided_kv4_s4(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+def _split_strided_kv4_s4_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
     _split_decode_strided_body(
-        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 4, 16, 3, 512
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 4, 16, 3, 512, 32, 31
     )
 
 
-def _split_strided_kv4_s16(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+def _split_strided_kv4_s8_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
     _split_decode_strided_body(
-        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 16, 64, 15, 512
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 8, 32, 7, 512, 32, 31
     )
 
 
-def _split_contig_kv2_s4(q, k, v, tab, lens, pitch, q_pitch, part, lse):
-    _split_decode_contiguous_body(
-        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 4, 8, 256
+def _split_strided_kv4_s16_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_strided_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 16, 64, 15, 512, 32, 31
     )
 
 
-def _split_contig_kv2_s16(q, k, v, tab, lens, pitch, q_pitch, part, lse):
-    _split_decode_contiguous_body(
-        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 16, 32, 256
+def _split_strided_kv4_s4_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_strided_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 4, 16, 3, 512, 64, 63
     )
 
 
-def _split_contig_kv4_s4(q, k, v, tab, lens, pitch, q_pitch, part, lse):
-    _split_decode_contiguous_body(
-        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 4, 16, 512
+def _split_strided_kv4_s8_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_strided_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 8, 32, 7, 512, 64, 63
     )
 
 
-def _split_contig_kv4_s16(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+def _split_strided_kv4_s16_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_strided_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 16, 64, 15, 512, 64, 63
+    )
+
+
+def _split_contig_kv2_s4_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
     _split_decode_contiguous_body(
-        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 16, 64, 512
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 4, 8, 256, 32, 31, 8
+    )
+
+
+def _split_contig_kv2_s8_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 8, 16, 256, 32, 31, 8
+    )
+
+
+def _split_contig_kv2_s16_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 16, 32, 256, 32, 31, 8
+    )
+
+
+def _split_contig_kv4_s4_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 4, 16, 512, 32, 31, 8
+    )
+
+
+def _split_contig_kv4_s8_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 8, 32, 512, 32, 31, 8
+    )
+
+
+def _split_contig_kv4_s16_bn32(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 16, 64, 512, 32, 31, 8
+    )
+
+
+def _split_contig_kv2_s4_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 4, 8, 256, 64, 63, 4
+    )
+
+
+def _split_contig_kv2_s8_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 8, 16, 256, 64, 63, 4
+    )
+
+
+def _split_contig_kv2_s16_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 2, 16, 32, 256, 64, 63, 4
+    )
+
+
+def _split_contig_kv4_s4_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 4, 16, 512, 64, 63, 4
+    )
+
+
+def _split_contig_kv4_s8_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 8, 32, 512, 64, 63, 4
+    )
+
+
+def _split_contig_kv4_s16_bn64(q, k, v, tab, lens, pitch, q_pitch, part, lse):
+    _split_decode_contiguous_body(
+        q, k, v, tab, lens, pitch, q_pitch, part, lse, 4, 16, 64, 512, 64, 63, 4
     )
 
 
 _SPLIT_APPS = {
-    ("strided", 4, 4): _split_strided_kv4_s4,
-    ("strided", 4, 16): _split_strided_kv4_s16,
-    ("contiguous", 2, 4): _split_contig_kv2_s4,
-    ("contiguous", 2, 16): _split_contig_kv2_s16,
-    ("contiguous", 4, 4): _split_contig_kv4_s4,
-    ("contiguous", 4, 16): _split_contig_kv4_s16,
+    ("strided", 4, 4, 32): _split_strided_kv4_s4_bn32,
+    ("strided", 4, 8, 32): _split_strided_kv4_s8_bn32,
+    ("strided", 4, 16, 32): _split_strided_kv4_s16_bn32,
+    ("strided", 4, 4, 64): _split_strided_kv4_s4_bn64,
+    ("strided", 4, 8, 64): _split_strided_kv4_s8_bn64,
+    ("strided", 4, 16, 64): _split_strided_kv4_s16_bn64,
+    ("contiguous", 2, 4, 32): _split_contig_kv2_s4_bn32,
+    ("contiguous", 2, 8, 32): _split_contig_kv2_s8_bn32,
+    ("contiguous", 2, 16, 32): _split_contig_kv2_s16_bn32,
+    ("contiguous", 4, 4, 32): _split_contig_kv4_s4_bn32,
+    ("contiguous", 4, 8, 32): _split_contig_kv4_s8_bn32,
+    ("contiguous", 4, 16, 32): _split_contig_kv4_s16_bn32,
+    ("contiguous", 2, 4, 64): _split_contig_kv2_s4_bn64,
+    ("contiguous", 2, 8, 64): _split_contig_kv2_s8_bn64,
+    ("contiguous", 2, 16, 64): _split_contig_kv2_s16_bn64,
+    ("contiguous", 4, 4, 64): _split_contig_kv4_s4_bn64,
+    ("contiguous", 4, 8, 64): _split_contig_kv4_s8_bn64,
+    ("contiguous", 4, 16, 64): _split_contig_kv4_s16_bn64,
 }
 
 
@@ -280,12 +369,17 @@ def _merge_s4(part, stats, out):
     _merge_splits_body(part, stats, out, 4)
 
 
+def _merge_s8(part, stats, out):
+    _merge_splits_body(part, stats, out, 8)
+
+
 def _merge_s16(part, stats, out):
     _merge_splits_body(part, stats, out, 16)
 
 
 _MERGE_APPS = {
     4: _merge_s4,
+    8: _merge_s8,
     16: _merge_s16,
 }
 
@@ -409,13 +503,24 @@ def _vision_wmma_app(query, key, value, seq_len, batch_stride, out):
     out = (acc / running_sum[:, None]).to(out.dtype)
 
 
+def _unpack_split_config(entry, default_block_n: int, default_stages: int):
+    if len(entry) == 2:
+        num_splits, split_warps = entry
+        return num_splits, split_warps, default_block_n, default_stages
+    if len(entry) == 4:
+        return entry
+    raise ValueError(f"Expected 2- or 4-tuple split config, got {entry!r}")
+
+
 def kernel_specs(
     prefix: str,
     dtypes,
     *,
     schedule: str = "strided",
     kv_heads_list: tuple[int, ...] = (4,),
-    split_configs: tuple[tuple[int, int], ...] = ((4, 2), (16, 2)),
+    split_configs: tuple[tuple[int, ...], ...] = ((4, 2), (16, 2)),
+    split_block_n: int = 32,
+    split_stages: int = 1,
     merge_warps: int = 2,
     split_aligned: tuple[int, ...] = (),
     merge_aligned: tuple[int, ...] = (),
@@ -436,7 +541,10 @@ def kernel_specs(
     merge_extra = dict(merge_extra_export_kwargs or {})
     specs = []
 
-    for num_splits, split_warps in split_configs:
+    for entry in split_configs:
+        num_splits, split_warps, block_n, stages = _unpack_split_config(
+            entry, split_block_n, split_stages
+        )
         merge_app = _MERGE_APPS[num_splits]
         for nt_dtype, suffix in dtypes:
             for kv_heads in kv_heads_list:
@@ -461,10 +569,12 @@ def kernel_specs(
                     KernelSpec(
                         name=split_name,
                         layout=_split_layout,
-                        application=_SPLIT_APPS[(schedule, kv_heads, num_splits)],
+                        application=_SPLIT_APPS[
+                            (schedule, kv_heads, num_splits, block_n)
+                        ],
                         tensors=split_tensors,
                         num_warps=split_warps,
-                        num_stages=1,
+                        num_stages=stages,
                         const_strides=split_const,
                         aligned_inputs=split_aligned,
                         extra_export_kwargs=split_extra,

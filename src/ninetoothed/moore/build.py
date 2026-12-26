@@ -82,7 +82,7 @@ OP_CONFIGS = (
         "silu_and_mul",
         {
             "mode": "ptr_2d",
-            "block": 2048,
+            "block": 1024,
             "num_warps": 1,
             "num_stages": 1,
             "en_wmma": False,
@@ -107,7 +107,7 @@ OP_CONFIGS = (
         {
             "schedule": "strided",
             "kv_heads_list": (4,),
-            "split_configs": ((4, 1), (16, 1)),
+            "split_configs": ((4, 1, 64, 1), (8, 2, 64, 1), (16, 1, 32, 1)),
             "merge_warps": 1,
             "split_extra_export_kwargs": {"en_wmma": True},
             "merge_extra_export_kwargs": {"en_wmma": False},
@@ -115,6 +115,26 @@ OP_CONFIGS = (
             "vision_warps": 4,
             "vision_stages": 1,
             "vision_extra_export_kwargs": {"en_wmma": True},
+        },
+    ),
+    (
+        "gemm",
+        {
+            "block_n": 64,
+            "split_configs": ((4, 4), (8, 4)),
+            "num_stages": 1,
+            "reduce_warps": 1,
+            "reduce_stages": 1,
+            "stage1_extra_export_kwargs": {"en_wmma": True},
+            "stage2_extra_export_kwargs": {"en_wmma": False},
+        },
+    ),
+    (
+        "reshape_and_cache_flash",
+        {
+            "num_warps": 1,
+            "num_stages": 1,
+            "en_wmma": False,
         },
     ),
     (

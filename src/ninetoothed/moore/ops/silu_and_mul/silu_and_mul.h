@@ -15,9 +15,9 @@ struct MooreSiluAndMulTraits {
   using View = ::ninetoothed::moore::View;
   static constexpr ninetoothed::SiluAndMulMode kMode =
       ninetoothed::SiluAndMulMode::kPtr2D;
-  static constexpr int64_t kBlock = 2048;
+  static constexpr int64_t kBlock = 1024;
   static constexpr int64_t kMinHalfWidth = 1024;
-  static constexpr int64_t kMinRows = 32;
+  static constexpr int64_t kMinRows = 16;
   static constexpr bool kAllowRow16Wide = false;
   static constexpr int64_t kMaxInputElems = 2147475456;
 
