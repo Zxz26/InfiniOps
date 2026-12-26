@@ -1,0 +1,191 @@
+// FusedGatedDeltaNetGating: zero-sync 48-core AscendC vector kernel.
+// Inputs:  A_log[Hv], dt_bias[Hv], a[R, Hv], b[R, Hv] (BF16/FP16 contiguous)
+// Outputs: g[R, Hv], beta_out[R, Hv] (FP32 contiguous)
+// Formula (FP32):
+//   x = a + dt_bias
+//   sp = (max(beta*x, 0) + ln(1 + exp(-|beta*x|))) / beta  (exact for threshold >= 15)
+//   g = -exp(A_log) * sp
+//   beta_out = 1 / (1 + exp(-clamp(b, -80, 80)))
+// Peak UB: ~116 KiB (< 192 KiB).
+extern "C" __global__ __aicore__ void nt_ascend_gdn_gating_@TAG@_kernel(
+    GM_ADDR a_log_gm, GM_ADDR a_gm, GM_ADDR b_gm, GM_ADDR dt_bias_gm,
+    GM_ADDR g_gm, GM_ADDR beta_out_gm, int64_t rows, int64_t hv, float beta) {
+  if (rows <= 0 || hv <= 0) return;
+
+  const int64_t blk_idx = GetBlockIdx();
+  const int64_t blk_num = GetBlockNum();
+  const int64_t per = (rows + blk_num - 1) / blk_num;
+  const int64_t r_beg = blk_idx * per;
+  int64_t r_end = r_beg + per;
+  if (r_beg >= rows) return;
+  if (r_end > rows) r_end = rows;
+
+  constexpr int32_t MAX_ELEMS = 4096;
+  constexpr int32_t MAX_HV = 256;
+  const int32_t H = (int32_t)hv;
+  int32_t tile_r = MAX_ELEMS / H;
+  if (tile_r > 64) tile_r = 64;
+  if (tile_r < 1) tile_r = 1;
+
+  TPipe pipe;
+  TBuf<TPosition::VECCALC> buf_alog_low;
+  TBuf<TPosition::VECCALC> buf_dtb_low;
+  TBuf<TPosition::VECCALC> buf_alog_f;
+  TBuf<TPosition::VECCALC> buf_dtb_f;
+  TBuf<TPosition::VECCALC> buf_neg_exp_rep;
+  TBuf<TPosition::VECCALC> buf_dtb_rep;
+  TBuf<TPosition::VECCALC> buf_a_low;
+  TBuf<TPosition::VECCALC> buf_b_low;
+  TBuf<TPosition::VECCALC> buf_a_f;
+  TBuf<TPosition::VECCALC> buf_b_f;
+  TBuf<TPosition::VECCALC> buf_t1;
+  TBuf<TPosition::VECCALC> buf_t2;
+
+  pipe.InitBuffer(buf_alog_low, MAX_HV * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_dtb_low, MAX_HV * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_alog_f, MAX_HV * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_dtb_f, MAX_HV * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_neg_exp_rep, MAX_ELEMS * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_dtb_rep, MAX_ELEMS * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_a_low, MAX_ELEMS * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_b_low, MAX_ELEMS * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_a_f, MAX_ELEMS * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_b_f, MAX_ELEMS * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_t1, MAX_ELEMS * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_t2, MAX_ELEMS * (int32_t)sizeof(float));
+
+  LocalTensor<@TYPE@> alog_low = buf_alog_low.Get<@TYPE@>();
+  LocalTensor<@TYPE@> dtb_low = buf_dtb_low.Get<@TYPE@>();
+  LocalTensor<float> alog_f = buf_alog_f.Get<float>();
+  LocalTensor<float> dtb_f = buf_dtb_f.Get<float>();
+  LocalTensor<float> neg_exp_rep = buf_neg_exp_rep.Get<float>();
+  LocalTensor<float> dtb_rep = buf_dtb_rep.Get<float>();
+  LocalTensor<@TYPE@> a_low = buf_a_low.Get<@TYPE@>();
+  LocalTensor<@TYPE@> b_low = buf_b_low.Get<@TYPE@>();
+  LocalTensor<float> a_f = buf_a_f.Get<float>();
+  LocalTensor<float> b_f = buf_b_f.Get<float>();
+  LocalTensor<float> t1 = buf_t1.Get<float>();
+  LocalTensor<float> t2 = buf_t2.Get<float>();
+
+  GlobalTensor<@TYPE@> gt_alog;
+  GlobalTensor<@TYPE@> gt_a;
+  GlobalTensor<@TYPE@> gt_b;
+  GlobalTensor<@TYPE@> gt_dtb;
+  GlobalTensor<float> gt_g;
+  GlobalTensor<float> gt_beta;
+  gt_alog.SetGlobalBuffer((__gm__ @TYPE@*)a_log_gm);
+  gt_a.SetGlobalBuffer((__gm__ @TYPE@*)a_gm);
+  gt_b.SetGlobalBuffer((__gm__ @TYPE@*)b_gm);
+  gt_dtb.SetGlobalBuffer((__gm__ @TYPE@*)dt_bias_gm);
+  gt_g.SetGlobalBuffer((__gm__ float*)g_gm);
+  gt_beta.SetGlobalBuffer((__gm__ float*)beta_out_gm);
+
+  // Load A_log and dt_bias once per core and compute -exp(A_log).
+  DataCopyExtParams cp_h{1, (uint32_t)(H * 2), 0, 0, 0};
+  DataCopyPadExtParams<@TYPE@> pad_h{false, 0, 0, (@TYPE@)0};
+  SetFlag<HardEvent::S_MTE2>(0);
+  WaitFlag<HardEvent::S_MTE2>(0);
+  DataCopyPad(alog_low, gt_alog[0], cp_h, pad_h);
+  DataCopyPad(dtb_low, gt_dtb[0], cp_h, pad_h);
+  SetFlag<HardEvent::MTE2_V>(0);
+  WaitFlag<HardEvent::MTE2_V>(0);
+  Cast(alog_f, alog_low, RoundMode::CAST_NONE, H);
+  Cast(dtb_f, dtb_low, RoundMode::CAST_NONE, H);
+  PipeBarrier<PIPE_V>();
+  Exp(alog_f, alog_f, H);
+  PipeBarrier<PIPE_V>();
+  Muls(alog_f, alog_f, -1.0f, H);
+  SetFlag<HardEvent::V_S>(0);
+  WaitFlag<HardEvent::V_S>(0);
+
+  // Tile -exp(A_log) and dt_bias across tile_r rows for single-shot vector ops.
+  for (int32_t r = 0; r < tile_r; ++r) {
+    for (int32_t j = 0; j < H; ++j) {
+      neg_exp_rep.SetValue(r * H + j, alog_f.GetValue(j));
+      dtb_rep.SetValue(r * H + j, dtb_f.GetValue(j));
+    }
+  }
+  SetFlag<HardEvent::S_V>(0);
+  WaitFlag<HardEvent::S_V>(0);
+
+  const float inv_beta = 1.0f / beta;
+  for (int64_t r0 = r_beg; r0 < r_end; r0 += tile_r) {
+    const int32_t rn =
+        (int32_t)((r_end - r0) < tile_r ? (r_end - r0) : tile_r);
+    const int32_t n = rn * H;
+    const int64_t off = r0 * hv;
+
+    DataCopyExtParams cp_in{1, (uint32_t)(n * 2), 0, 0, 0};
+    DataCopyExtParams cp_out{1, (uint32_t)(n * 4), 0, 0, 0};
+    SetFlag<HardEvent::S_MTE2>(0);
+    WaitFlag<HardEvent::S_MTE2>(0);
+    DataCopyPad(a_low, gt_a[off], cp_in, pad_h);
+    DataCopyPad(b_low, gt_b[off], cp_in, pad_h);
+    SetFlag<HardEvent::MTE2_V>(0);
+    WaitFlag<HardEvent::MTE2_V>(0);
+
+    Cast(a_f, a_low, RoundMode::CAST_NONE, n);
+    Cast(b_f, b_low, RoundMode::CAST_NONE, n);
+    PipeBarrier<PIPE_V>();
+
+    // g = -exp(A_log) * (max(beta*x, 0) + ln(1 + exp(-|beta*x|))) / beta
+    Add(a_f, a_f, dtb_rep, n);
+    PipeBarrier<PIPE_V>();
+    if (beta != 1.0f) {
+      Muls(a_f, a_f, beta, n);
+      PipeBarrier<PIPE_V>();
+    }
+    Abs(t1, a_f, n);
+    Maxs(t2, a_f, 0.0f, n);
+    PipeBarrier<PIPE_V>();
+    Muls(t1, t1, -1.0f, n);
+    PipeBarrier<PIPE_V>();
+    Exp(t1, t1, n);
+    PipeBarrier<PIPE_V>();
+    Adds(t1, t1, 1.0f, n);
+    PipeBarrier<PIPE_V>();
+    Ln(t1, t1, n);
+    PipeBarrier<PIPE_V>();
+    Add(t1, t2, t1, n);
+    PipeBarrier<PIPE_V>();
+    if (beta != 1.0f) {
+      Muls(t1, t1, inv_beta, n);
+      PipeBarrier<PIPE_V>();
+    }
+    Mul(a_f, t1, neg_exp_rep, n);
+
+    // beta_out = 1 / (1 + exp(-clamp(b, -80, 80)))
+    Mins(b_f, b_f, 80.0f, n);
+    PipeBarrier<PIPE_V>();
+    Maxs(b_f, b_f, -80.0f, n);
+    PipeBarrier<PIPE_V>();
+    Muls(b_f, b_f, -1.0f, n);
+    PipeBarrier<PIPE_V>();
+    Exp(b_f, b_f, n);
+    PipeBarrier<PIPE_V>();
+    Adds(b_f, b_f, 1.0f, n);
+    PipeBarrier<PIPE_V>();
+    Reciprocal(b_f, b_f, n);
+
+    SetFlag<HardEvent::V_MTE3>(0);
+    WaitFlag<HardEvent::V_MTE3>(0);
+    DataCopyPad(gt_g[off], a_f, cp_out);
+    DataCopyPad(gt_beta[off], b_f, cp_out);
+    SetFlag<HardEvent::MTE3_V>(0);
+    WaitFlag<HardEvent::MTE3_V>(0);
+  }
+}
+
+extern "C" int launch_nt_ascend_gdn_gating_@TAG@(
+    int64_t a_log_ptr, int64_t a_ptr, int64_t b_ptr, int64_t dt_bias_ptr,
+    int64_t g_ptr, int64_t beta_out_ptr, int64_t rows, int64_t hv, float beta,
+    aclrtStream nt_stream) {
+  if (rows <= 0 || hv <= 0) return 0;
+  uint32_t blocks = (uint32_t)(rows > 48 ? 48 : rows);
+  nt_ascend_gdn_gating_@TAG@_kernel<<<blocks, nullptr, nt_stream>>>(
+      (GM_ADDR)(uintptr_t)a_log_ptr, (GM_ADDR)(uintptr_t)a_ptr,
+      (GM_ADDR)(uintptr_t)b_ptr, (GM_ADDR)(uintptr_t)dt_bias_ptr,
+      (GM_ADDR)(uintptr_t)g_ptr, (GM_ADDR)(uintptr_t)beta_out_ptr, rows, hv,
+      beta);
+  return 0;
+}

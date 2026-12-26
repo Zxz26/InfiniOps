@@ -25,6 +25,10 @@ from ops.chunk_gated_delta_rule.recipe import (
 )
 from triton_builder import KernelSpec
 
+# NineToothed's AST inliner resolves nested helper `_store_tile_16` in this
+# module's globals when inlining `_store_row_4x16`.
+_INLINED_HELPERS = (_store_tile_16,)
+
 
 def chunk_gdr_kgram_moore_app(
     k,
@@ -303,7 +307,9 @@ def chunk_gdr_wu_app(
         )
 
 
-def replace_inv_wu_specs(specs: list[KernelSpec], prefix: str, dtypes) -> list[KernelSpec]:
+def replace_inv_wu_specs(
+    specs: list[KernelSpec], prefix: str, dtypes
+) -> list[KernelSpec]:
     """Adapt Moore `chunk_gdr_kgram_*` and split `chunk_gdr_inv_wu_*`."""
     tf = nt.float32
     ti = nt.int32

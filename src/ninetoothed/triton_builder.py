@@ -181,6 +181,8 @@ def build_platform(
     dtypes=DEFAULT_DTYPES,
     extra_export_kwargs=None,
     kernel_overrides: dict[str, dict] | None = None,
+    spec_transform=None,
+    extra_watched=(),
 ):
     """Build or reuse cached Triton AOT kernels and single-TU wrappers."""
     out_dir = Path(out_dir).resolve()
@@ -188,7 +190,13 @@ def build_platform(
 
     prefix = f"nt_{platform}"
     specs, recipe_paths = collect_kernel_specs(op_names, prefix, dtypes)
-    watched = [Path(build_script).resolve(), *recipe_paths]
+    if spec_transform is not None:
+        specs = spec_transform(specs, prefix, dtypes)
+    watched = [
+        Path(build_script).resolve(),
+        *(Path(p).resolve() for p in extra_watched),
+        *recipe_paths,
+    ]
 
     stamp_path = out_dir / f".{platform}_nt_stamp.json"
     fingerprint = _source_fingerprint(aot_module, watched)

@@ -1,0 +1,804 @@
+// Zero-sync 48-core GQA-shared Split-KV Paged Decode kernel for AscendC.
+// Supports head_dim up to 256 (dedicated vectorized paths for D=256/128/64).
+// Layout:
+//   q:               [B, 1, H_q, D] with arbitrary q_seq_stride
+//   k_cache/v_cache: [num_blocks, page_size, H_kv, D] contiguous
+//   block_table:     [B, max_blocks] int32 (read on device)
+//   cache_seqlens:   [B] int32 (read on device, zero host sync)
+//   out:             [B, 1, H_q, D]
+// Computes: O[b, h] = softmax((Q[b, h] * scale) @ K[b, h//G]^T) @ V[b, h//G] in FP32.
+extern "C" __global__ __aicore__ void nt_ascend_paged_decode_split_@TAG@_kernel(
+    GM_ADDR q_gm, GM_ADDR k_cache_gm, GM_ADDR v_cache_gm,
+    GM_ADDR block_table_gm, GM_ADDR cache_seqlens_gm,
+    GM_ADDR partial_out_gm, GM_ADDR partial_ml_gm, GM_ADDR out_gm,
+    int64_t batch_size, int64_t num_heads, int64_t num_kv_heads,
+    int64_t head_dim, int64_t page_size, int64_t max_blocks,
+    int64_t num_splits, int64_t q_seq_stride, int64_t q_head_stride,
+    int64_t o_seq_stride, int64_t o_head_stride, float scale) {
+  constexpr int32_t D_MAX = 256;
+  constexpr int32_t KV_TILE = 16;
+  constexpr int32_t G_MAX = 8;
+  constexpr int32_t P_BATCH = 2;
+  constexpr int32_t BT_CHUNK = 64;
+  constexpr float NEG_INF = -3.4028234663852886e38f;
+
+  const int64_t total_work = batch_size * num_kv_heads * num_splits;
+  const int64_t blk_idx = GetBlockIdx();
+  const int64_t blk_num = GetBlockNum();
+  const int64_t per = (total_work + blk_num - 1) / blk_num;
+  const int64_t w_beg = blk_idx * per;
+  const int64_t w_end = (w_beg + per > total_work) ? total_work : (w_beg + per);
+  if (w_beg >= total_work) return;
+
+  const int32_t D = (int32_t)head_dim;
+  const int32_t group_size = (int32_t)(num_heads / num_kv_heads);
+  const int64_t kv_head_stride = head_dim;
+  const int64_t kv_page_stride = num_kv_heads * head_dim;
+  const int64_t kv_block_stride = page_size * kv_page_stride;
+
+  const bool q_aligned =
+      (((uintptr_t)q_gm & 31) == 0) && ((q_seq_stride & 15) == 0) &&
+      ((q_head_stride & 15) == 0);
+  const bool k_aligned =
+      (((uintptr_t)k_cache_gm & 31) == 0) && ((kv_page_stride & 15) == 0);
+  const bool v_aligned =
+      (((uintptr_t)v_cache_gm & 31) == 0) && ((kv_page_stride & 15) == 0);
+  const bool o_aligned =
+      (((uintptr_t)out_gm & 31) == 0) && ((o_seq_stride & 15) == 0) &&
+      ((o_head_stride & 15) == 0);
+  const uint16_t d_blks = (uint16_t)((D * 2) / 32);
+  const uint16_t kv_gap = (uint16_t)(((kv_page_stride - head_dim) * 2) / 32);
+
+  TPipe pipe;
+  TBuf<TPosition::VECCALC> buf_q_f;
+  TBuf<TPosition::VECCALC> buf_acc_f;
+  TBuf<TPosition::VECCALC> buf_kv_f;
+  TBuf<TPosition::VECCALC> buf_prod;
+  TBuf<TPosition::VECCALC> buf_wbcast;
+  TBuf<TPosition::VECCALC> buf_scores;
+  TBuf<TPosition::VECCALC> buf_red_out;
+  TBuf<TPosition::VECCALC> buf_red_work;
+  TBuf<TPosition::VECCALC> buf_alpha;
+  TBuf<TPosition::VECCALC> buf_io_low;
+  TBuf<TPosition::VECCALC> buf_seqlen;
+  TBuf<TPosition::VECCALC> buf_bt;
+  TBuf<TPosition::VECCALC> buf_ml_io;
+  TQue<QuePosition::VECIN, 2> k_queue;
+  TQue<QuePosition::VECIN, 2> v_queue;
+
+  pipe.InitBuffer(buf_q_f, G_MAX * D_MAX * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_acc_f, G_MAX * D_MAX * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_kv_f, KV_TILE * D_MAX * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_prod, P_BATCH * KV_TILE * D_MAX * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_wbcast, G_MAX * KV_TILE * 8 * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_scores, G_MAX * KV_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_red_out, G_MAX * 32);
+  pipe.InitBuffer(buf_red_work, G_MAX * 256);
+  pipe.InitBuffer(buf_alpha, 64);
+  pipe.InitBuffer(buf_io_low, G_MAX * D_MAX * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_seqlen, 32);
+  pipe.InitBuffer(buf_bt, BT_CHUNK * (int32_t)sizeof(int32_t));
+  pipe.InitBuffer(buf_ml_io, 32);
+  pipe.InitBuffer(k_queue, 2, KV_TILE * D_MAX * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(v_queue, 2, KV_TILE * D_MAX * (int32_t)sizeof(@TYPE@));
+
+  LocalTensor<float> q_f = buf_q_f.Get<float>();
+  LocalTensor<float> acc_f = buf_acc_f.Get<float>();
+  LocalTensor<float> kv_f = buf_kv_f.Get<float>();
+  LocalTensor<float> prod = buf_prod.Get<float>();
+  LocalTensor<float> wbcast = buf_wbcast.Get<float>();
+  LocalTensor<float> scores = buf_scores.Get<float>();
+  LocalTensor<float> red_out = buf_red_out.Get<float>();
+  LocalTensor<float> red_work = buf_red_work.Get<float>();
+  LocalTensor<float> alpha_buf = buf_alpha.Get<float>();
+  LocalTensor<@TYPE@> io_low = buf_io_low.Get<@TYPE@>();
+  LocalTensor<int32_t> ub_seqlen = buf_seqlen.Get<int32_t>();
+  LocalTensor<int32_t> ub_bt = buf_bt.Get<int32_t>();
+  LocalTensor<float> ub_ml = buf_ml_io.Get<float>();
+
+  GlobalTensor<@TYPE@> gt_q;
+  GlobalTensor<@TYPE@> gt_k;
+  GlobalTensor<@TYPE@> gt_v;
+  GlobalTensor<int32_t> gt_bt;
+  GlobalTensor<int32_t> gt_seq;
+  GlobalTensor<float> gt_pout;
+  GlobalTensor<float> gt_pml;
+  GlobalTensor<@TYPE@> gt_out;
+  gt_q.SetGlobalBuffer((__gm__ @TYPE@*)q_gm);
+  gt_k.SetGlobalBuffer((__gm__ @TYPE@*)k_cache_gm);
+  gt_v.SetGlobalBuffer((__gm__ @TYPE@*)v_cache_gm);
+  gt_bt.SetGlobalBuffer((__gm__ int32_t*)block_table_gm);
+  gt_seq.SetGlobalBuffer((__gm__ int32_t*)cache_seqlens_gm);
+  if (num_splits > 1) {
+    gt_pout.SetGlobalBuffer((__gm__ float*)partial_out_gm);
+    gt_pml.SetGlobalBuffer((__gm__ float*)partial_ml_gm);
+  }
+  gt_out.SetGlobalBuffer((__gm__ @TYPE@*)out_gm);
+
+  DataCopyExtParams cp_i32{1, 4, 0, 0, 0};
+  DataCopyPadExtParams<int32_t> pad_i32{false, 0, 0, 0};
+  DataCopyExtParams cp_d{1, (uint32_t)(D * 2), 0, 0, 0};
+  DataCopyPadExtParams<@TYPE@> pad_d{false, 0, 0, (@TYPE@)0};
+  DataCopyExtParams cp_ml{1, 8, 0, 0, 0};
+
+  for (int64_t w = w_beg; w < w_end; ++w) {
+    const int64_t split_idx = w % num_splits;
+    const int64_t kv_head_idx = (w / num_splits) % num_kv_heads;
+    const int64_t seq_idx = w / (num_kv_heads * num_splits);
+
+    SetFlag<HardEvent::S_MTE2>(0);
+    WaitFlag<HardEvent::S_MTE2>(0);
+    DataCopyPad(ub_seqlen, gt_seq[seq_idx], cp_i32, pad_i32);
+    SetFlag<HardEvent::MTE2_S>(0);
+    WaitFlag<HardEvent::MTE2_S>(0);
+    int64_t seq_len = (int64_t)ub_seqlen.GetValue(0);
+    const int64_t max_cap = max_blocks * page_size;
+    if (seq_len > max_cap) seq_len = max_cap;
+
+    int64_t tok_beg = 0;
+    int64_t tok_end = seq_len;
+    if (num_splits > 1) {
+      int64_t chunk = (seq_len + num_splits - 1) / num_splits;
+      chunk = (chunk + KV_TILE - 1) / KV_TILE * KV_TILE;
+      tok_beg = split_idx * chunk;
+      tok_end = tok_beg + chunk;
+      if (tok_end > seq_len) tok_end = seq_len;
+    }
+
+    const int64_t h_group_base = kv_head_idx * group_size;
+
+    if (seq_len <= 0 || tok_beg >= tok_end) {
+      if (num_splits > 1) {
+        ub_ml.SetValue(0, NEG_INF);
+        ub_ml.SetValue(1, 0.0f);
+        SetFlag<HardEvent::S_MTE3>(0);
+        WaitFlag<HardEvent::S_MTE3>(0);
+        for (int32_t g = 0; g < group_size; ++g) {
+          int64_t ml_off =
+              ((seq_idx * num_heads + h_group_base + g) * num_splits +
+               split_idx) *
+              2;
+          DataCopyPad(gt_pml[ml_off], ub_ml, cp_ml);
+        }
+        SetFlag<HardEvent::MTE3_S>(0);
+        WaitFlag<HardEvent::MTE3_S>(0);
+      } else {
+        Duplicate(acc_f, 0.0f, D);
+        PipeBarrier<PIPE_V>();
+        Cast(io_low, acc_f, RoundMode::@ROUND@, D);
+        SetFlag<HardEvent::V_MTE3>(0);
+        WaitFlag<HardEvent::V_MTE3>(0);
+        for (int32_t g = 0; g < group_size; ++g) {
+          int64_t o_off =
+              seq_idx * o_seq_stride + (h_group_base + g) * o_head_stride;
+          if (o_aligned) {
+            DataCopy(gt_out[o_off], io_low, (uint32_t)D);
+          } else {
+            DataCopyPad(gt_out[o_off], io_low, cp_d);
+          }
+        }
+        SetFlag<HardEvent::MTE3_V>(0);
+        WaitFlag<HardEvent::MTE3_V>(0);
+      }
+      continue;
+    }
+
+    for (int32_t g0 = 0; g0 < group_size; g0 += G_MAX) {
+      const int32_t gn =
+          (group_size - g0 < G_MAX) ? (group_size - g0) : G_MAX;
+
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      if (q_aligned && q_head_stride == head_dim) {
+        int64_t q_off =
+            seq_idx * q_seq_stride + (h_group_base + g0) * q_head_stride;
+        DataCopy(io_low, gt_q[q_off], (uint32_t)(gn * D));
+      } else {
+        for (int32_t g = 0; g < gn; ++g) {
+          int64_t q_off =
+              seq_idx * q_seq_stride + (h_group_base + g0 + g) * q_head_stride;
+          if (q_aligned) {
+            DataCopy(io_low[g * D], gt_q[q_off], (uint32_t)D);
+          } else {
+            DataCopyPad(io_low[g * D], gt_q[q_off], cp_d, pad_d);
+          }
+        }
+      }
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+      Cast(q_f, io_low, RoundMode::CAST_NONE, gn * D);
+      PipeBarrier<PIPE_V>();
+      Muls(q_f, q_f, scale, gn * D);
+      Duplicate(acc_f, 0.0f, gn * D);
+      PipeBarrier<PIPE_V>();
+
+      float m_cur[G_MAX];
+      float l_cur[G_MAX];
+      for (int32_t g = 0; g < gn; ++g) {
+        m_cur[g] = NEG_INF;
+        l_cur[g] = 0.0f;
+      }
+
+      const int64_t p_beg = tok_beg / page_size;
+      const int64_t p_end = (tok_end + page_size - 1) / page_size;
+
+      for (int64_t pc = p_beg; pc < p_end; pc += BT_CHUNK) {
+        int32_t pn =
+            (int32_t)((p_end - pc) < BT_CHUNK ? (p_end - pc) : BT_CHUNK);
+        SetFlag<HardEvent::S_MTE2>(0);
+        WaitFlag<HardEvent::S_MTE2>(0);
+        DataCopyExtParams cp_bt{1, (uint32_t)(pn * 4), 0, 0, 0};
+        DataCopyPad(ub_bt, gt_bt[seq_idx * max_blocks + pc], cp_bt, pad_i32);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+
+        for (int32_t pi = 0; pi < pn; ++pi) {
+          const int64_t page_idx = pc + pi;
+          const int64_t block_id = (int64_t)ub_bt.GetValue(pi);
+          int64_t page_tok_beg = page_idx * page_size;
+          int64_t page_tok_end = page_tok_beg + page_size;
+          if (page_tok_beg < tok_beg) page_tok_beg = tok_beg;
+          if (page_tok_end > tok_end) page_tok_end = tok_end;
+          const int64_t page_off0 = page_tok_beg - page_idx * page_size;
+          const int64_t page_cnt = page_tok_end - page_tok_beg;
+
+          const int64_t k_page_base =
+              block_id * kv_block_stride + kv_head_idx * kv_head_stride;
+          const int64_t v_page_base = k_page_base;
+
+          // Prime first tile in page.
+          {
+            int32_t first_cnt =
+                (int32_t)(page_cnt < KV_TILE ? page_cnt : KV_TILE);
+            LocalTensor<@TYPE@> kt = k_queue.AllocTensor<@TYPE@>();
+            const int64_t k_base = k_page_base + page_off0 * kv_page_stride;
+            if (k_aligned) {
+              DataCopy(kt, gt_k[k_base],
+                       DataCopyParams((uint16_t)first_cnt, d_blks, kv_gap, 0));
+            } else {
+              for (int32_t ti = 0; ti < first_cnt; ++ti) {
+                DataCopyPad(kt[ti * D], gt_k[k_base + ti * kv_page_stride],
+                            cp_d, pad_d);
+              }
+            }
+            k_queue.EnQue(kt);
+
+            LocalTensor<@TYPE@> vt = v_queue.AllocTensor<@TYPE@>();
+            const int64_t v_base = v_page_base + page_off0 * kv_page_stride;
+            if (v_aligned) {
+              DataCopy(vt, gt_v[v_base],
+                       DataCopyParams((uint16_t)first_cnt, d_blks, kv_gap, 0));
+            } else {
+              for (int32_t ti = 0; ti < first_cnt; ++ti) {
+                DataCopyPad(vt[ti * D], gt_v[v_base + ti * kv_page_stride],
+                            cp_d, pad_d);
+              }
+            }
+            v_queue.EnQue(vt);
+          }
+
+          for (int64_t rel = 0; rel < page_cnt; rel += KV_TILE) {
+            int32_t cnt = (int32_t)((page_cnt - rel) < KV_TILE
+                                        ? (page_cnt - rel)
+                                        : KV_TILE);
+            LocalTensor<@TYPE@> kt = k_queue.DeQue<@TYPE@>();
+            LocalTensor<@TYPE@> vt = v_queue.DeQue<@TYPE@>();
+
+            int64_t next_rel = rel + cnt;
+            if (next_rel < page_cnt) {
+              int32_t next_cnt = (int32_t)((page_cnt - next_rel) < KV_TILE
+                                               ? (page_cnt - next_rel)
+                                               : KV_TILE);
+              LocalTensor<@TYPE@> kn = k_queue.AllocTensor<@TYPE@>();
+              const int64_t k_base =
+                  k_page_base + (page_off0 + next_rel) * kv_page_stride;
+              if (k_aligned) {
+                DataCopy(kn, gt_k[k_base],
+                         DataCopyParams((uint16_t)next_cnt, d_blks, kv_gap, 0));
+              } else {
+                for (int32_t ti = 0; ti < next_cnt; ++ti) {
+                  DataCopyPad(kn[ti * D], gt_k[k_base + ti * kv_page_stride],
+                              cp_d, pad_d);
+                }
+              }
+              k_queue.EnQue(kn);
+
+              LocalTensor<@TYPE@> vn = v_queue.AllocTensor<@TYPE@>();
+              const int64_t v_base =
+                  v_page_base + (page_off0 + next_rel) * kv_page_stride;
+              if (v_aligned) {
+                DataCopy(vn, gt_v[v_base],
+                         DataCopyParams((uint16_t)next_cnt, d_blks, kv_gap, 0));
+              } else {
+                for (int32_t ti = 0; ti < next_cnt; ++ti) {
+                  DataCopyPad(vn[ti * D], gt_v[v_base + ti * kv_page_stride],
+                              cp_d, pad_d);
+                }
+              }
+              v_queue.EnQue(vn);
+            }
+
+            Cast(kv_f, kt, RoundMode::CAST_NONE, cnt * D);
+            k_queue.FreeTensor(kt);
+            PipeBarrier<PIPE_V>();
+
+            // 1. Batched QK^T across up to P_BATCH=2 heads per PipeBarrier.
+            if (D == 256) {
+              for (int32_t gb = 0; gb < gn; gb += P_BATCH) {
+                int32_t bn = (gn - gb < P_BATCH) ? (gn - gb) : P_BATCH;
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 256;
+                  Mul(prod[pbase + 0 * KV_TILE * 64], kv_f[0],
+                      q_f[g * 256 + 0], 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 1, 8, 32, 0));
+                  Mul(prod[pbase + 1 * KV_TILE * 64], kv_f[64],
+                      q_f[g * 256 + 64], 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 1, 8, 32, 0));
+                  Mul(prod[pbase + 2 * KV_TILE * 64], kv_f[128],
+                      q_f[g * 256 + 128], 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 1, 8, 32, 0));
+                  Mul(prod[pbase + 3 * KV_TILE * 64], kv_f[192],
+                      q_f[g * 256 + 192], 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 1, 8, 32, 0));
+                }
+                PipeBarrier<PIPE_V>();
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t pbase = bi * KV_TILE * 256;
+                  Add(prod[pbase + 0 * KV_TILE * 64],
+                      prod[pbase + 0 * KV_TILE * 64],
+                      prod[pbase + 1 * KV_TILE * 64], cnt * 64);
+                  Add(prod[pbase + 2 * KV_TILE * 64],
+                      prod[pbase + 2 * KV_TILE * 64],
+                      prod[pbase + 3 * KV_TILE * 64], cnt * 64);
+                }
+                PipeBarrier<PIPE_V>();
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t pbase = bi * KV_TILE * 256;
+                  Add(prod[pbase], prod[pbase],
+                      prod[pbase + 2 * KV_TILE * 64], cnt * 64);
+                }
+                PipeBarrier<PIPE_V>();
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 256;
+                  WholeReduceSum(scores[g * KV_TILE], prod[pbase], 64, cnt, 1,
+                                 1, 8);
+                }
+                PipeBarrier<PIPE_V>();
+              }
+            } else if (D == 128) {
+              for (int32_t gb = 0; gb < gn; gb += P_BATCH) {
+                int32_t bn = (gn - gb < P_BATCH) ? (gn - gb) : P_BATCH;
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 128;
+                  Mul(prod[pbase], kv_f[0], q_f[g * 128], 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 1, 8, 16, 0));
+                  Mul(prod[pbase + KV_TILE * 64], kv_f[64], q_f[g * 128 + 64],
+                      64, (uint8_t)cnt, BinaryRepeatParams(1, 1, 1, 8, 16, 0));
+                }
+                PipeBarrier<PIPE_V>();
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t pbase = bi * KV_TILE * 128;
+                  Add(prod[pbase], prod[pbase], prod[pbase + KV_TILE * 64],
+                      cnt * 64);
+                }
+                PipeBarrier<PIPE_V>();
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 128;
+                  WholeReduceSum(scores[g * KV_TILE], prod[pbase], 64, cnt, 1,
+                                 1, 8);
+                }
+                PipeBarrier<PIPE_V>();
+              }
+            } else if (D == 64) {
+              for (int32_t gb = 0; gb < gn; gb += P_BATCH) {
+                int32_t bn = (gn - gb < P_BATCH) ? (gn - gb) : P_BATCH;
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 64;
+                  Mul(prod[pbase], kv_f[0], q_f[g * 64], 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 1, 8, 8, 0));
+                }
+                PipeBarrier<PIPE_V>();
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 64;
+                  WholeReduceSum(scores[g * KV_TILE], prod[pbase], 64, cnt, 1,
+                                 1, 8);
+                }
+                PipeBarrier<PIPE_V>();
+              }
+            } else {
+              for (int32_t g = 0; g < gn; ++g) {
+                LocalTensor<float> sc = scores[g * KV_TILE];
+                for (int32_t ti = 0; ti < cnt; ++ti) {
+                  Mul(prod[0], kv_f[ti * D], q_f[g * D], D);
+                  PipeBarrier<PIPE_V>();
+                  ReduceSum<float>(red_out, prod[0], red_work, D);
+                  SetFlag<HardEvent::V_S>(0);
+                  WaitFlag<HardEvent::V_S>(0);
+                  sc.SetValue(ti, red_out.GetValue(0));
+                }
+                SetFlag<HardEvent::S_V>(0);
+                WaitFlag<HardEvent::S_V>(0);
+              }
+            }
+
+            // All gn ReduceMax in parallel (disjoint red_out/red_work slices).
+            for (int32_t g = 0; g < gn; ++g) {
+              ReduceMax<float>(red_out[g * 8], scores[g * KV_TILE],
+                               red_work[g * 64], cnt, false);
+            }
+            SetFlag<HardEvent::V_S>(0);
+            WaitFlag<HardEvent::V_S>(0);
+            float new_max_arr[G_MAX];
+            bool need_rescale[G_MAX];
+            for (int32_t g = 0; g < gn; ++g) {
+              float tmax = red_out.GetValue(g * 8);
+              float nmax = (tmax > m_cur[g]) ? tmax : m_cur[g];
+              new_max_arr[g] = nmax;
+              need_rescale[g] = (l_cur[g] > 0.0f && nmax > m_cur[g]);
+              alpha_buf.SetValue(
+                  g, need_rescale[g] ? (m_cur[g] - nmax) : 0.0f);
+            }
+
+            // 2. Batched Softmax across ALL gn heads.
+            SetFlag<HardEvent::S_V>(0);
+            WaitFlag<HardEvent::S_V>(0);
+            Exp(alpha_buf, alpha_buf, gn);
+            for (int32_t g = 0; g < gn; ++g) {
+              Adds(scores[g * KV_TILE], scores[g * KV_TILE], -new_max_arr[g],
+                   cnt);
+            }
+            PipeBarrier<PIPE_V>();
+            Exp(scores, scores, gn * KV_TILE);
+            PipeBarrier<PIPE_V>();
+            WholeReduceSum(red_out, scores, cnt, gn, 1, 1, KV_TILE / 8);
+            if (D == 256 || D == 128 || D == 64) {
+              Brcb(wbcast, scores, (uint8_t)(gn * (KV_TILE / 8)),
+                   BrcbRepeatParams(1, 8));
+            }
+            Cast(kv_f, vt, RoundMode::CAST_NONE, cnt * D);
+            v_queue.FreeTensor(vt);
+
+            SetFlag<HardEvent::V_S>(0);
+            WaitFlag<HardEvent::V_S>(0);
+            float alpha_arr[G_MAX];
+            for (int32_t g = 0; g < gn; ++g) {
+              float tsum = red_out.GetValue(g);
+              if (need_rescale[g]) {
+                float a = alpha_buf.GetValue(g);
+                alpha_arr[g] = a;
+                l_cur[g] = l_cur[g] * a + tsum;
+              } else {
+                alpha_arr[g] = 1.0f;
+                l_cur[g] += tsum;
+              }
+              m_cur[g] = new_max_arr[g];
+            }
+
+            // 3. Pure Vector rescale + batched P@V accumulation.
+            for (int32_t g = 0; g < gn; ++g) {
+              if (need_rescale[g]) {
+                Muls(acc_f[g * D], acc_f[g * D], alpha_arr[g], D);
+              }
+            }
+            PipeBarrier<PIPE_V>();
+
+            if (D == 256) {
+              for (int32_t gb = 0; gb < gn; gb += P_BATCH) {
+                int32_t bn = (gn - gb < P_BATCH) ? (gn - gb) : P_BATCH;
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 256;
+                  LocalTensor<float> wb = wbcast[g * KV_TILE * 8];
+                  Mul(prod[pbase + 0], kv_f[0], wb, 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 0, 32, 32, 1));
+                  Mul(prod[pbase + 64], kv_f[64], wb, 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 0, 32, 32, 1));
+                  Mul(prod[pbase + 128], kv_f[128], wb, 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 0, 32, 32, 1));
+                  Mul(prod[pbase + 192], kv_f[192], wb, 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 0, 32, 32, 1));
+                }
+                PipeBarrier<PIPE_V>();
+                int32_t rem = cnt;
+                while (rem > 1) {
+                  int32_t half = rem / 2;
+                  int32_t off = (rem - half) * 256;
+                  for (int32_t bi = 0; bi < bn; ++bi) {
+                    int32_t pbase = bi * KV_TILE * 256;
+                    Add(prod[pbase], prod[pbase], prod[pbase + off],
+                        half * 256);
+                  }
+                  PipeBarrier<PIPE_V>();
+                  rem -= half;
+                }
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 256;
+                  Add(acc_f[g * 256], acc_f[g * 256], prod[pbase], 256);
+                }
+                PipeBarrier<PIPE_V>();
+              }
+            } else if (D == 128) {
+              for (int32_t gb = 0; gb < gn; gb += P_BATCH) {
+                int32_t bn = (gn - gb < P_BATCH) ? (gn - gb) : P_BATCH;
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 128;
+                  LocalTensor<float> wb = wbcast[g * KV_TILE * 8];
+                  Mul(prod[pbase], kv_f[0], wb, 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 0, 16, 16, 1));
+                  Mul(prod[pbase + 64], kv_f[64], wb, 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 0, 16, 16, 1));
+                }
+                PipeBarrier<PIPE_V>();
+                int32_t rem = cnt;
+                while (rem > 1) {
+                  int32_t half = rem / 2;
+                  int32_t off = (rem - half) * 128;
+                  for (int32_t bi = 0; bi < bn; ++bi) {
+                    int32_t pbase = bi * KV_TILE * 128;
+                    Add(prod[pbase], prod[pbase], prod[pbase + off],
+                        half * 128);
+                  }
+                  PipeBarrier<PIPE_V>();
+                  rem -= half;
+                }
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 128;
+                  Add(acc_f[g * 128], acc_f[g * 128], prod[pbase], 128);
+                }
+                PipeBarrier<PIPE_V>();
+              }
+            } else if (D == 64) {
+              for (int32_t gb = 0; gb < gn; gb += P_BATCH) {
+                int32_t bn = (gn - gb < P_BATCH) ? (gn - gb) : P_BATCH;
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 64;
+                  LocalTensor<float> wb = wbcast[g * KV_TILE * 8];
+                  Mul(prod[pbase], kv_f[0], wb, 64, (uint8_t)cnt,
+                      BinaryRepeatParams(1, 1, 0, 8, 8, 1));
+                }
+                PipeBarrier<PIPE_V>();
+                int32_t rem = cnt;
+                while (rem > 1) {
+                  int32_t half = rem / 2;
+                  int32_t off = (rem - half) * 64;
+                  for (int32_t bi = 0; bi < bn; ++bi) {
+                    int32_t pbase = bi * KV_TILE * 64;
+                    Add(prod[pbase], prod[pbase], prod[pbase + off], half * 64);
+                  }
+                  PipeBarrier<PIPE_V>();
+                  rem -= half;
+                }
+                for (int32_t bi = 0; bi < bn; ++bi) {
+                  int32_t g = gb + bi;
+                  int32_t pbase = bi * KV_TILE * 64;
+                  Add(acc_f[g * 64], acc_f[g * 64], prod[pbase], 64);
+                }
+                PipeBarrier<PIPE_V>();
+              }
+            } else {
+              for (int32_t g = 0; g < gn; ++g) {
+                LocalTensor<float> sc = scores[g * KV_TILE];
+                for (int32_t ti = 0; ti < cnt; ++ti) {
+                  float w_gt = sc.GetValue(ti);
+                  Axpy(acc_f[g * D], kv_f[ti * D], w_gt, D);
+                }
+                PipeBarrier<PIPE_V>();
+              }
+            }
+          }
+        }
+      }
+
+      if (num_splits == 1) {
+        for (int32_t g = 0; g < gn; ++g) {
+          float inv_l = (l_cur[g] > 0.0f) ? (1.0f / l_cur[g]) : 0.0f;
+          Muls(acc_f[g * D], acc_f[g * D], inv_l, D);
+        }
+        PipeBarrier<PIPE_V>();
+        Cast(io_low, acc_f, RoundMode::@ROUND@, gn * D);
+        SetFlag<HardEvent::V_MTE3>(0);
+        WaitFlag<HardEvent::V_MTE3>(0);
+        if (o_aligned && o_head_stride == head_dim) {
+          int64_t o_off =
+              seq_idx * o_seq_stride + (h_group_base + g0) * o_head_stride;
+          DataCopy(gt_out[o_off], io_low, (uint32_t)(gn * D));
+        } else {
+          for (int32_t g = 0; g < gn; ++g) {
+            int64_t o_off =
+                seq_idx * o_seq_stride + (h_group_base + g0 + g) * o_head_stride;
+            if (o_aligned) {
+              DataCopy(gt_out[o_off], io_low[g * D], (uint32_t)D);
+            } else {
+              DataCopyPad(gt_out[o_off], io_low[g * D], cp_d);
+            }
+          }
+        }
+        SetFlag<HardEvent::MTE3_V>(0);
+        WaitFlag<HardEvent::MTE3_V>(0);
+      } else {
+        SetFlag<HardEvent::V_MTE3>(0);
+        WaitFlag<HardEvent::V_MTE3>(0);
+        for (int32_t g = 0; g < gn; ++g) {
+          int64_t h_abs = h_group_base + g0 + g;
+          int64_t slot_id =
+              (seq_idx * num_heads + h_abs) * num_splits + split_idx;
+          DataCopy(gt_pout[slot_id * D], acc_f[g * D], (uint32_t)D);
+        }
+        SetFlag<HardEvent::MTE3_S>(0);
+        WaitFlag<HardEvent::MTE3_S>(0);
+        for (int32_t g = 0; g < gn; ++g) {
+          int64_t h_abs = h_group_base + g0 + g;
+          int64_t slot_id =
+              (seq_idx * num_heads + h_abs) * num_splits + split_idx;
+          ub_ml.SetValue(0, m_cur[g]);
+          ub_ml.SetValue(1, l_cur[g]);
+          SetFlag<HardEvent::S_MTE3>(0);
+          WaitFlag<HardEvent::S_MTE3>(0);
+          DataCopyPad(gt_pml[slot_id * 2], ub_ml, cp_ml);
+          SetFlag<HardEvent::MTE3_S>(0);
+          WaitFlag<HardEvent::MTE3_S>(0);
+        }
+      }
+    }
+  }
+}
+
+extern "C" __global__ __aicore__ void nt_ascend_paged_decode_merge_@TAG@_kernel(
+    GM_ADDR partial_out_gm, GM_ADDR partial_ml_gm, GM_ADDR out_gm,
+    int64_t batch_size, int64_t num_heads, int64_t head_dim,
+    int64_t num_splits, int64_t o_seq_stride, int64_t o_head_stride) {
+  constexpr int32_t D_MAX = 256;
+  constexpr int32_t MAX_SPLITS = 16;
+  constexpr float NEG_INF = -3.4028234663852886e38f;
+
+  const int64_t total_work = batch_size * num_heads;
+  const int64_t blk_idx = GetBlockIdx();
+  const int64_t blk_num = GetBlockNum();
+  const int64_t per = (total_work + blk_num - 1) / blk_num;
+  const int64_t w_beg = blk_idx * per;
+  const int64_t w_end = (w_beg + per > total_work) ? total_work : (w_beg + per);
+  if (w_beg >= total_work) return;
+
+  const int32_t D = (int32_t)head_dim;
+  const int32_t S = (int32_t)num_splits;
+  const bool o_aligned =
+      (((uintptr_t)out_gm & 31) == 0) && ((o_seq_stride & 15) == 0) &&
+      ((o_head_stride & 15) == 0);
+
+  TPipe pipe;
+  TBuf<TPosition::VECCALC> buf_ml;
+  TBuf<TPosition::VECCALC> buf_w;
+  TBuf<TPosition::VECCALC> buf_acc;
+  TBuf<TPosition::VECCALC> buf_part;
+  TBuf<TPosition::VECCALC> buf_out;
+  pipe.InitBuffer(buf_ml, MAX_SPLITS * 2 * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_w, MAX_SPLITS * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_acc, D_MAX * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_part, D_MAX * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_out, D_MAX * (int32_t)sizeof(@TYPE@));
+
+  LocalTensor<float> ub_ml = buf_ml.Get<float>();
+  LocalTensor<float> ub_w = buf_w.Get<float>();
+  LocalTensor<float> ub_acc = buf_acc.Get<float>();
+  LocalTensor<float> ub_part = buf_part.Get<float>();
+  LocalTensor<@TYPE@> ub_out = buf_out.Get<@TYPE@>();
+
+  GlobalTensor<float> gt_pout;
+  GlobalTensor<float> gt_pml;
+  GlobalTensor<@TYPE@> gt_out;
+  gt_pout.SetGlobalBuffer((__gm__ float*)partial_out_gm);
+  gt_pml.SetGlobalBuffer((__gm__ float*)partial_ml_gm);
+  gt_out.SetGlobalBuffer((__gm__ @TYPE@*)out_gm);
+
+  DataCopyExtParams cp_ml{1, (uint32_t)(S * 8), 0, 0, 0};
+  DataCopyPadExtParams<float> pad_f{false, 0, 0, 0.0f};
+  DataCopyExtParams cp_d{1, (uint32_t)(D * 2), 0, 0, 0};
+
+  for (int64_t w = w_beg; w < w_end; ++w) {
+    const int64_t seq_idx = w / num_heads;
+    const int64_t head_idx = w % num_heads;
+    const int64_t base_slot = w * num_splits;
+
+    SetFlag<HardEvent::S_MTE2>(0);
+    WaitFlag<HardEvent::S_MTE2>(0);
+    DataCopyPad(ub_ml, gt_pml[base_slot * 2], cp_ml, pad_f);
+    SetFlag<HardEvent::MTE2_S>(0);
+    WaitFlag<HardEvent::MTE2_S>(0);
+
+    float m_global = NEG_INF;
+    float m_arr[MAX_SPLITS];
+    float l_arr[MAX_SPLITS];
+    for (int32_t s = 0; s < S; ++s) {
+      m_arr[s] = ub_ml.GetValue(s * 2);
+      l_arr[s] = ub_ml.GetValue(s * 2 + 1);
+      if (l_arr[s] > 0.0f && m_arr[s] > m_global) {
+        m_global = m_arr[s];
+      }
+    }
+
+    for (int32_t s = 0; s < S; ++s) {
+      ub_w.SetValue(s, (l_arr[s] > 0.0f) ? (m_arr[s] - m_global) : -80.0f);
+    }
+    SetFlag<HardEvent::S_V>(0);
+    WaitFlag<HardEvent::S_V>(0);
+    Exp(ub_w, ub_w, S);
+    Duplicate(ub_acc, 0.0f, D);
+    SetFlag<HardEvent::V_S>(0);
+    WaitFlag<HardEvent::V_S>(0);
+
+    float l_global = 0.0f;
+    for (int32_t s = 0; s < S; ++s) {
+      if (l_arr[s] <= 0.0f) continue;
+      float ws = ub_w.GetValue(s);
+      l_global += l_arr[s] * ws;
+      SetFlag<HardEvent::V_MTE2>(0);
+      WaitFlag<HardEvent::V_MTE2>(0);
+      DataCopy(ub_part, gt_pout[(base_slot + s) * D], (uint32_t)D);
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+      Axpy(ub_acc, ub_part, ws, D);
+      PipeBarrier<PIPE_V>();
+    }
+
+    float inv_l = (l_global > 0.0f) ? (1.0f / l_global) : 0.0f;
+    Muls(ub_acc, ub_acc, inv_l, D);
+    PipeBarrier<PIPE_V>();
+    Cast(ub_out, ub_acc, RoundMode::@ROUND@, D);
+    SetFlag<HardEvent::V_MTE3>(0);
+    WaitFlag<HardEvent::V_MTE3>(0);
+    int64_t o_off = seq_idx * o_seq_stride + head_idx * o_head_stride;
+    if (o_aligned) {
+      DataCopy(gt_out[o_off], ub_out, (uint32_t)D);
+    } else {
+      DataCopyPad(gt_out[o_off], ub_out, cp_d);
+    }
+    SetFlag<HardEvent::MTE3_V>(0);
+    WaitFlag<HardEvent::MTE3_V>(0);
+  }
+}
+
+extern "C" int launch_nt_ascend_paged_decode_@TAG@(
+    int64_t q_ptr, int64_t k_cache_ptr, int64_t v_cache_ptr,
+    int64_t block_table_ptr, int64_t cache_seqlens_ptr,
+    int64_t partial_out_ptr, int64_t partial_ml_ptr, int64_t out_ptr,
+    int64_t batch_size, int64_t num_heads, int64_t num_kv_heads,
+    int64_t head_dim, int64_t page_size, int64_t max_blocks,
+    int64_t num_splits, int64_t q_seq_stride, int64_t q_head_stride,
+    int64_t o_seq_stride, int64_t o_head_stride, float scale,
+    aclrtStream nt_stream) {
+  if (batch_size <= 0 || num_heads <= 0 || num_kv_heads <= 0) return 0;
+  int64_t total_split_work = batch_size * num_kv_heads * num_splits;
+  uint32_t split_blocks =
+      (uint32_t)(total_split_work > 48 ? 48 : total_split_work);
+  nt_ascend_paged_decode_split_@TAG@_kernel<<<split_blocks, nullptr,
+                                              nt_stream>>>(
+      (GM_ADDR)(uintptr_t)q_ptr, (GM_ADDR)(uintptr_t)k_cache_ptr,
+      (GM_ADDR)(uintptr_t)v_cache_ptr, (GM_ADDR)(uintptr_t)block_table_ptr,
+      (GM_ADDR)(uintptr_t)cache_seqlens_ptr,
+      (GM_ADDR)(uintptr_t)partial_out_ptr, (GM_ADDR)(uintptr_t)partial_ml_ptr,
+      (GM_ADDR)(uintptr_t)out_ptr, batch_size, num_heads, num_kv_heads,
+      head_dim, page_size, max_blocks, num_splits, q_seq_stride, q_head_stride,
+      o_seq_stride, o_head_stride, scale);
+  if (num_splits > 1) {
+    int64_t total_merge_work = batch_size * num_heads;
+    uint32_t merge_blocks =
+        (uint32_t)(total_merge_work > 48 ? 48 : total_merge_work);
+    nt_ascend_paged_decode_merge_@TAG@_kernel<<<merge_blocks, nullptr,
+                                                nt_stream>>>(
+        (GM_ADDR)(uintptr_t)partial_out_ptr,
+        (GM_ADDR)(uintptr_t)partial_ml_ptr, (GM_ADDR)(uintptr_t)out_ptr,
+        batch_size, num_heads, head_dim, num_splits, o_seq_stride,
+        o_head_stride);
+  }
+  return 0;
+}

@@ -1,0 +1,382 @@
+// Zero-sync 48-core AscendC CausalConv1d kernel (K=4, state_len=3).
+// Layout:
+//   qkv / out:  [B, T, C] (or packed [1, total_tokens, C] with cu_seqlens)
+//   weight:     [C, 1, 4] contiguous
+//   conv_state: [pool, C, 3] contiguous
+//   bias:       optional [C] contiguous
+//   dst_state:  either conv_state[final_idx[req]] or final_conv_state[req]
+// Computes FP32 causal depthwise 1D convolution (no activation) and updates
+// the trailing 3-token convolution state without host synchronization.
+extern "C" __global__ __aicore__ void nt_ascend_causal_conv1d_@TAG@_kernel(
+    GM_ADDR qkv_gm, GM_ADDR weight_gm, GM_ADDR state_gm, GM_ADDR bias_gm,
+    GM_ADDR cu_seqlens_gm, GM_ADDR init_idx_gm, GM_ADDR final_idx_gm,
+    GM_ADDR out_gm, GM_ADDR final_state_gm, int64_t requests,
+    int64_t dense_seq_len, int64_t channels, int64_t qkv_s0, int64_t qkv_s1,
+    int64_t out_s0, int64_t out_s1, int32_t has_bias, int32_t has_cu,
+    int32_t cu_is_i32, int32_t has_init_idx, int32_t init_is_i32,
+    int32_t has_final_idx, int32_t final_is_i32, int32_t use_final_tensor) {
+  constexpr int32_t C_TILE = 128;
+  constexpr int32_t T_TILE = 32;
+
+  const int64_t c_blocks = (channels + C_TILE - 1) / C_TILE;
+  const int64_t total_work = requests * c_blocks;
+  const int64_t blk_idx = GetBlockIdx();
+  const int64_t blk_num = GetBlockNum();
+  const int64_t per = (total_work + blk_num - 1) / blk_num;
+  const int64_t w_beg = blk_idx * per;
+  const int64_t w_end = (w_beg + per > total_work) ? total_work : (w_beg + per);
+  if (w_beg >= total_work) return;
+
+  TPipe pipe;
+  TBuf<TPosition::VECCALC> buf_win_f;
+  TBuf<TPosition::VECCALC> buf_acc_f;
+  TBuf<TPosition::VECCALC> buf_tmp_f;
+  TBuf<TPosition::VECCALC> buf_x_low;
+  TBuf<TPosition::VECCALC> buf_o_low;
+  TBuf<TPosition::VECCALC> buf_w_raw;
+  TBuf<TPosition::VECCALC> buf_w_raw_f;
+  TBuf<TPosition::VECCALC> buf_w0;
+  TBuf<TPosition::VECCALC> buf_w1;
+  TBuf<TPosition::VECCALC> buf_w2;
+  TBuf<TPosition::VECCALC> buf_w3;
+  TBuf<TPosition::VECCALC> buf_b_low;
+  TBuf<TPosition::VECCALC> buf_b_f;
+  TBuf<TPosition::VECCALC> buf_s_raw;
+  TBuf<TPosition::VECCALC> buf_s_raw_f;
+  TBuf<TPosition::VECCALC> buf_idx32;
+  TBuf<TPosition::VECCALC> buf_idx64;
+
+  pipe.InitBuffer(buf_win_f, (3 + T_TILE) * C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_acc_f, T_TILE * C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_tmp_f, T_TILE * C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_x_low, T_TILE * C_TILE * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_o_low, T_TILE * C_TILE * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_w_raw, C_TILE * 4 * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_w_raw_f, C_TILE * 4 * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_w0, C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_w1, C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_w2, C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_w3, C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_b_low, C_TILE * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_b_f, C_TILE * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_s_raw, C_TILE * 3 * (int32_t)sizeof(@TYPE@));
+  pipe.InitBuffer(buf_s_raw_f, C_TILE * 3 * (int32_t)sizeof(float));
+  pipe.InitBuffer(buf_idx32, 32);
+  pipe.InitBuffer(buf_idx64, 32);
+
+  LocalTensor<float> win_f = buf_win_f.Get<float>();
+  LocalTensor<float> acc_f = buf_acc_f.Get<float>();
+  LocalTensor<float> tmp_f = buf_tmp_f.Get<float>();
+  LocalTensor<@TYPE@> x_low = buf_x_low.Get<@TYPE@>();
+  LocalTensor<@TYPE@> o_low = buf_o_low.Get<@TYPE@>();
+  LocalTensor<@TYPE@> w_raw = buf_w_raw.Get<@TYPE@>();
+  LocalTensor<float> w_raw_f = buf_w_raw_f.Get<float>();
+  LocalTensor<float> w0 = buf_w0.Get<float>();
+  LocalTensor<float> w1 = buf_w1.Get<float>();
+  LocalTensor<float> w2 = buf_w2.Get<float>();
+  LocalTensor<float> w3 = buf_w3.Get<float>();
+  LocalTensor<@TYPE@> b_low = buf_b_low.Get<@TYPE@>();
+  LocalTensor<float> b_f = buf_b_f.Get<float>();
+  LocalTensor<@TYPE@> s_raw = buf_s_raw.Get<@TYPE@>();
+  LocalTensor<float> s_raw_f = buf_s_raw_f.Get<float>();
+  LocalTensor<int32_t> idx32 = buf_idx32.Get<int32_t>();
+  LocalTensor<int64_t> idx64 = buf_idx64.Get<int64_t>();
+
+  GlobalTensor<@TYPE@> gt_qkv;
+  GlobalTensor<@TYPE@> gt_w;
+  GlobalTensor<@TYPE@> gt_state;
+  GlobalTensor<@TYPE@> gt_bias;
+  GlobalTensor<@TYPE@> gt_out;
+  GlobalTensor<@TYPE@> gt_fstate;
+  GlobalTensor<int32_t> gt_cu32;
+  GlobalTensor<int64_t> gt_cu64;
+  GlobalTensor<int32_t> gt_init32;
+  GlobalTensor<int64_t> gt_init64;
+  GlobalTensor<int32_t> gt_fin32;
+  GlobalTensor<int64_t> gt_fin64;
+  gt_qkv.SetGlobalBuffer((__gm__ @TYPE@*)qkv_gm);
+  gt_w.SetGlobalBuffer((__gm__ @TYPE@*)weight_gm);
+  gt_state.SetGlobalBuffer((__gm__ @TYPE@*)state_gm);
+  if (has_bias) gt_bias.SetGlobalBuffer((__gm__ @TYPE@*)bias_gm);
+  gt_out.SetGlobalBuffer((__gm__ @TYPE@*)out_gm);
+  if (use_final_tensor) gt_fstate.SetGlobalBuffer((__gm__ @TYPE@*)final_state_gm);
+  if (has_cu) {
+    if (cu_is_i32) {
+      gt_cu32.SetGlobalBuffer((__gm__ int32_t*)cu_seqlens_gm);
+    } else {
+      gt_cu64.SetGlobalBuffer((__gm__ int64_t*)cu_seqlens_gm);
+    }
+  }
+  if (has_init_idx) {
+    if (init_is_i32) {
+      gt_init32.SetGlobalBuffer((__gm__ int32_t*)init_idx_gm);
+    } else {
+      gt_init64.SetGlobalBuffer((__gm__ int64_t*)init_idx_gm);
+    }
+  }
+  if (has_final_idx) {
+    if (final_is_i32) {
+      gt_fin32.SetGlobalBuffer((__gm__ int32_t*)final_idx_gm);
+    } else {
+      gt_fin64.SetGlobalBuffer((__gm__ int64_t*)final_idx_gm);
+    }
+  }
+
+  DataCopyPadExtParams<@TYPE@> pad_t{false, 0, 0, (@TYPE@)0};
+  DataCopyPadExtParams<int32_t> pad_i32{false, 0, 0, 0};
+  DataCopyPadExtParams<int64_t> pad_i64{false, 0, 0, 0};
+  DataCopyExtParams cp_1i32{1, 4, 0, 0, 0};
+  DataCopyExtParams cp_2i32{1, 8, 0, 0, 0};
+  DataCopyExtParams cp_1i64{1, 8, 0, 0, 0};
+  DataCopyExtParams cp_2i64{1, 16, 0, 0, 0};
+
+  const bool qkv_stride_ok =
+      (((uintptr_t)qkv_gm & 31) == 0) && ((qkv_s1 & 15) == 0) &&
+      (qkv_s1 >= C_TILE) && (((qkv_s1 - C_TILE) / 16) <= 65535);
+  const bool out_stride_ok =
+      (((uintptr_t)out_gm & 31) == 0) && ((out_s1 & 15) == 0) &&
+      (out_s1 >= C_TILE) && (((out_s1 - C_TILE) / 16) <= 65535);
+
+  for (int64_t w = w_beg; w < w_end; ++w) {
+    const int64_t req = w / c_blocks;
+    const int64_t c_blk = w % c_blocks;
+    const int64_t c0 = c_blk * C_TILE;
+    const int32_t c_cnt =
+        (int32_t)((channels - c0) < C_TILE ? (channels - c0) : C_TILE);
+
+    int64_t t_start = 0;
+    int64_t seq_len = dense_seq_len;
+    if (has_cu) {
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      if (cu_is_i32) {
+        DataCopyPad(idx32, gt_cu32[req], cp_2i32, pad_i32);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+        t_start = (int64_t)idx32.GetValue(0);
+        seq_len = (int64_t)idx32.GetValue(1) - t_start;
+      } else {
+        DataCopyPad(idx64, gt_cu64[req], cp_2i64, pad_i64);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+        t_start = idx64.GetValue(0);
+        seq_len = idx64.GetValue(1) - t_start;
+      }
+    }
+
+    int64_t rslot = req;
+    if (has_init_idx) {
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      if (init_is_i32) {
+        DataCopyPad(idx32, gt_init32[req], cp_1i32, pad_i32);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+        rslot = (int64_t)idx32.GetValue(0);
+      } else {
+        DataCopyPad(idx64, gt_init64[req], cp_1i64, pad_i64);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+        rslot = idx64.GetValue(0);
+      }
+    }
+
+    int64_t wslot = req;
+    if (has_final_idx) {
+      SetFlag<HardEvent::S_MTE2>(0);
+      WaitFlag<HardEvent::S_MTE2>(0);
+      if (final_is_i32) {
+        DataCopyPad(idx32, gt_fin32[req], cp_1i32, pad_i32);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+        wslot = (int64_t)idx32.GetValue(0);
+      } else {
+        DataCopyPad(idx64, gt_fin64[req], cp_1i64, pad_i64);
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+        wslot = idx64.GetValue(0);
+      }
+    }
+
+    // Load weights [c_cnt, 4], optional bias [c_cnt], and init state [c_cnt, 3].
+    DataCopyExtParams cp_w{1, (uint32_t)(c_cnt * 4 * 2), 0, 0, 0};
+    DataCopyExtParams cp_c{1, (uint32_t)(c_cnt * 2), 0, 0, 0};
+    DataCopyExtParams cp_s{1, (uint32_t)(c_cnt * 3 * 2), 0, 0, 0};
+    SetFlag<HardEvent::S_MTE2>(0);
+    WaitFlag<HardEvent::S_MTE2>(0);
+    DataCopyPad(w_raw, gt_w[c0 * 4], cp_w, pad_t);
+    DataCopyPad(s_raw, gt_state[(rslot * channels + c0) * 3], cp_s, pad_t);
+    if (has_bias) {
+      DataCopyPad(b_low, gt_bias[c0], cp_c, pad_t);
+    }
+    SetFlag<HardEvent::MTE2_V>(0);
+    WaitFlag<HardEvent::MTE2_V>(0);
+
+    Cast(w_raw_f, w_raw, RoundMode::CAST_NONE, c_cnt * 4);
+    Cast(s_raw_f, s_raw, RoundMode::CAST_NONE, c_cnt * 3);
+    if (has_bias) {
+      Cast(b_f, b_low, RoundMode::CAST_NONE, c_cnt);
+    }
+    SetFlag<HardEvent::V_S>(0);
+    WaitFlag<HardEvent::V_S>(0);
+
+    for (int32_t i = 0; i < c_cnt; ++i) {
+      w0.SetValue(i, w_raw_f.GetValue(i * 4 + 0));
+      w1.SetValue(i, w_raw_f.GetValue(i * 4 + 1));
+      w2.SetValue(i, w_raw_f.GetValue(i * 4 + 2));
+      w3.SetValue(i, w_raw_f.GetValue(i * 4 + 3));
+      win_f.SetValue(0 * C_TILE + i, s_raw_f.GetValue(i * 3 + 0));
+      win_f.SetValue(1 * C_TILE + i, s_raw_f.GetValue(i * 3 + 1));
+      win_f.SetValue(2 * C_TILE + i, s_raw_f.GetValue(i * 3 + 2));
+    }
+    for (int32_t i = c_cnt; i < C_TILE; ++i) {
+      w0.SetValue(i, 0.0f);
+      w1.SetValue(i, 0.0f);
+      w2.SetValue(i, 0.0f);
+      w3.SetValue(i, 0.0f);
+      b_f.SetValue(i, 0.0f);
+      win_f.SetValue(0 * C_TILE + i, 0.0f);
+      win_f.SetValue(1 * C_TILE + i, 0.0f);
+      win_f.SetValue(2 * C_TILE + i, 0.0f);
+    }
+    SetFlag<HardEvent::S_V>(0);
+    WaitFlag<HardEvent::S_V>(0);
+
+    const int64_t qkv_req_base =
+        (has_cu ? t_start * qkv_s1 : req * qkv_s0) + c0;
+    const int64_t out_req_base =
+        (has_cu ? t_start * out_s1 : req * out_s0) + c0;
+    const bool qkv_fast =
+        qkv_stride_ok && (c_cnt == C_TILE) && ((qkv_req_base & 15) == 0);
+    const bool out_fast =
+        out_stride_ok && (c_cnt == C_TILE) && ((out_req_base & 15) == 0);
+    const uint16_t qkv_gap = (uint16_t)((qkv_s1 - C_TILE) / 16);
+    const uint16_t out_gap = (uint16_t)((out_s1 - C_TILE) / 16);
+
+    for (int64_t t = 0; t < seq_len; t += T_TILE) {
+      const int32_t cnt =
+          (int32_t)((seq_len - t) < T_TILE ? (seq_len - t) : T_TILE);
+      SetFlag<HardEvent::V_MTE2>(0);
+      WaitFlag<HardEvent::V_MTE2>(0);
+      if (qkv_fast) {
+        DataCopy(x_low, gt_qkv[qkv_req_base + t * qkv_s1],
+                 DataCopyParams((uint16_t)cnt, 8, qkv_gap, 0));
+      } else {
+        for (int32_t ti = 0; ti < cnt; ++ti) {
+          DataCopyPad(x_low[ti * C_TILE],
+                      gt_qkv[qkv_req_base + (t + ti) * qkv_s1], cp_c, pad_t);
+        }
+      }
+      SetFlag<HardEvent::MTE2_V>(0);
+      WaitFlag<HardEvent::MTE2_V>(0);
+
+      Cast(win_f[3 * C_TILE], x_low, RoundMode::CAST_NONE, cnt * C_TILE);
+      PipeBarrier<PIPE_V>();
+
+      // Vectorized 4-tap causal conv across all `cnt` rows simultaneously.
+      Mul(acc_f[0], win_f[0 * C_TILE + 0], w0[0], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      Mul(acc_f[64], win_f[0 * C_TILE + 64], w0[64], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      PipeBarrier<PIPE_V>();
+
+      Mul(tmp_f[0], win_f[1 * C_TILE + 0], w1[0], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      Mul(tmp_f[64], win_f[1 * C_TILE + 64], w1[64], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      PipeBarrier<PIPE_V>();
+      Add(acc_f, acc_f, tmp_f, cnt * C_TILE);
+      PipeBarrier<PIPE_V>();
+
+      Mul(tmp_f[0], win_f[2 * C_TILE + 0], w2[0], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      Mul(tmp_f[64], win_f[2 * C_TILE + 64], w2[64], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      PipeBarrier<PIPE_V>();
+      Add(acc_f, acc_f, tmp_f, cnt * C_TILE);
+      PipeBarrier<PIPE_V>();
+
+      Mul(tmp_f[0], win_f[3 * C_TILE + 0], w3[0], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      Mul(tmp_f[64], win_f[3 * C_TILE + 64], w3[64], 64, (uint8_t)cnt,
+          BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+      PipeBarrier<PIPE_V>();
+      Add(acc_f, acc_f, tmp_f, cnt * C_TILE);
+      PipeBarrier<PIPE_V>();
+
+      if (has_bias) {
+        Add(acc_f[0], acc_f[0], b_f[0], 64, (uint8_t)cnt,
+            BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+        Add(acc_f[64], acc_f[64], b_f[64], 64, (uint8_t)cnt,
+            BinaryRepeatParams(1, 1, 1, 16, 16, 0));
+        PipeBarrier<PIPE_V>();
+      }
+
+      Cast(o_low, acc_f, RoundMode::@ROUND@, cnt * C_TILE);
+      SetFlag<HardEvent::V_MTE3>(0);
+      WaitFlag<HardEvent::V_MTE3>(0);
+      if (out_fast) {
+        DataCopy(gt_out[out_req_base + t * out_s1], o_low,
+                 DataCopyParams((uint16_t)cnt, 8, 0, out_gap));
+      } else {
+        for (int32_t ti = 0; ti < cnt; ++ti) {
+          DataCopyPad(gt_out[out_req_base + (t + ti) * out_s1],
+                      o_low[ti * C_TILE], cp_c);
+        }
+      }
+      SetFlag<HardEvent::MTE3_V>(0);
+      WaitFlag<HardEvent::MTE3_V>(0);
+
+      // Slide trailing 3 rows to win_f[0..2] via tmp_f to avoid overlap.
+      Adds(tmp_f, win_f[cnt * C_TILE], 0.0f, 3 * C_TILE);
+      PipeBarrier<PIPE_V>();
+      Adds(win_f, tmp_f, 0.0f, 3 * C_TILE);
+      PipeBarrier<PIPE_V>();
+    }
+
+    // Repack final 3-token state [3, c_cnt] -> [c_cnt, 3] and write back.
+    SetFlag<HardEvent::V_S>(0);
+    WaitFlag<HardEvent::V_S>(0);
+    for (int32_t i = 0; i < c_cnt; ++i) {
+      s_raw_f.SetValue(i * 3 + 0, win_f.GetValue(0 * C_TILE + i));
+      s_raw_f.SetValue(i * 3 + 1, win_f.GetValue(1 * C_TILE + i));
+      s_raw_f.SetValue(i * 3 + 2, win_f.GetValue(2 * C_TILE + i));
+    }
+    SetFlag<HardEvent::S_V>(0);
+    WaitFlag<HardEvent::S_V>(0);
+    Cast(s_raw, s_raw_f, RoundMode::@ROUND@, c_cnt * 3);
+    SetFlag<HardEvent::V_MTE3>(0);
+    WaitFlag<HardEvent::V_MTE3>(0);
+    if (use_final_tensor) {
+      DataCopyPad(gt_fstate[(req * channels + c0) * 3], s_raw, cp_s);
+    } else {
+      DataCopyPad(gt_state[(wslot * channels + c0) * 3], s_raw, cp_s);
+    }
+    SetFlag<HardEvent::MTE3_V>(0);
+    WaitFlag<HardEvent::MTE3_V>(0);
+  }
+}
+
+extern "C" int launch_nt_ascend_causal_conv1d_@TAG@(
+    int64_t qkv_ptr, int64_t weight_ptr, int64_t state_ptr, int64_t bias_ptr,
+    int64_t cu_seqlens_ptr, int64_t init_idx_ptr, int64_t final_idx_ptr,
+    int64_t out_ptr, int64_t final_state_ptr, int64_t requests,
+    int64_t dense_seq_len, int64_t channels, int64_t qkv_s0, int64_t qkv_s1,
+    int64_t out_s0, int64_t out_s1, int32_t has_bias, int32_t has_cu,
+    int32_t cu_is_i32, int32_t has_init_idx, int32_t init_is_i32,
+    int32_t has_final_idx, int32_t final_is_i32, int32_t use_final_tensor,
+    aclrtStream nt_stream) {
+  if (requests <= 0 || channels <= 0) return 0;
+  int64_t c_blocks = (channels + 127) / 128;
+  int64_t total_work = requests * c_blocks;
+  uint32_t blocks = (uint32_t)(total_work > 48 ? 48 : total_work);
+  nt_ascend_causal_conv1d_@TAG@_kernel<<<blocks, nullptr, nt_stream>>>(
+      (GM_ADDR)(uintptr_t)qkv_ptr, (GM_ADDR)(uintptr_t)weight_ptr,
+      (GM_ADDR)(uintptr_t)state_ptr, (GM_ADDR)(uintptr_t)bias_ptr,
+      (GM_ADDR)(uintptr_t)cu_seqlens_ptr, (GM_ADDR)(uintptr_t)init_idx_ptr,
+      (GM_ADDR)(uintptr_t)final_idx_ptr, (GM_ADDR)(uintptr_t)out_ptr,
+      (GM_ADDR)(uintptr_t)final_state_ptr, requests, dense_seq_len, channels,
+      qkv_s0, qkv_s1, out_s0, out_s1, has_bias, has_cu, cu_is_i32, has_init_idx,
+      init_is_i32, has_final_idx, final_is_i32, use_final_tensor);
+  return 0;
+}
