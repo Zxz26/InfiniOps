@@ -1,9 +1,11 @@
 """Generate the single-TU NineToothed Moore Threads MUSA kernel library."""
 
+import json
 from pathlib import Path
 import sys
 
 from ninetoothed.backends.materializers import moore_aot
+from ninetoothed.compiler import lower
 
 _SCRATCH_BACKEND_CPP = """
 struct ScratchBackend {
@@ -107,7 +109,7 @@ OP_CONFIGS = (
         {
             "schedule": "strided",
             "kv_heads_list": (4,),
-            "split_configs": ((4, 1, 64, 1), (8, 2, 64, 1), (16, 1, 32, 1)),
+            "split_configs": ((4, 2, 32, 1), (8, 2, 32, 1), (16, 2, 32, 1)),
             "merge_warps": 1,
             "split_extra_export_kwargs": {"en_wmma": True},
             "merge_extra_export_kwargs": {"en_wmma": False},
@@ -115,18 +117,6 @@ OP_CONFIGS = (
             "vision_warps": 4,
             "vision_stages": 1,
             "vision_extra_export_kwargs": {"en_wmma": True},
-        },
-    ),
-    (
-        "gemm",
-        {
-            "block_n": 64,
-            "split_configs": ((4, 4), (8, 4)),
-            "num_stages": 1,
-            "reduce_warps": 1,
-            "reduce_stages": 1,
-            "stage1_extra_export_kwargs": {"en_wmma": True},
-            "stage2_extra_export_kwargs": {"en_wmma": False},
         },
     ),
     (
@@ -153,6 +143,32 @@ OP_CONFIGS = (
 )
 
 
+def _make_exporter():
+    if sys.version_info[:2] != (3, 11):
+        return moore_aot.export_moore
+
+    import triton
+
+    if not triton.__version__.startswith("3.1."):
+        return moore_aot.export_moore
+
+    from triton.compiler import code_generator
+
+    orig_code = code_generator.ast_to_ttir.__code__
+    counter = [0]
+
+    def _export_py311_safe(*args, **kwargs):
+        # Reset Py3.11 adaptive STORE_ATTR warmup before `ir.module.context`
+        # specialization crashes in Triton 3.1 `ast_to_ttir`.
+        counter[0] += 1
+        code_generator.ast_to_ttir.__code__ = orig_code.replace(
+            co_name=f"ast_to_ttir_{counter[0]}"
+        )
+        return moore_aot.export_moore(*args, **kwargs)
+
+    return _export_py311_safe
+
+
 def main(argv: list[str]) -> None:
     if len(argv) != 2:
         raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
@@ -160,16 +176,71 @@ def main(argv: list[str]) -> None:
     nt_root = Path(__file__).resolve().parent.parent
     if str(nt_root) not in sys.path:
         sys.path.insert(0, str(nt_root))
-    from triton_builder import build_platform
+    import triton_builder
+    from moore import gemv_1stage
 
-    build_platform(
-        Path(argv[1]),
-        platform="moore",
-        aot_module=moore_aot,
-        exporter=moore_aot.export_moore,
-        op_configs=OP_CONFIGS,
-        build_script=Path(__file__),
-        scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
+    out_dir = Path(argv[1]).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = "nt_moore"
+    dtypes = triton_builder.DEFAULT_DTYPES
+
+    specs, recipe_paths = triton_builder.collect_kernel_specs(
+        OP_CONFIGS, prefix, dtypes
+    )
+    specs.extend(gemv_1stage.kernel_specs(prefix, dtypes))
+    watched = [
+        Path(__file__).resolve(),
+        Path(gemv_1stage.__file__).resolve(),
+        *recipe_paths,
+    ]
+
+    stamp_path = out_dir / ".moore_nt_stamp.json"
+    fingerprint = triton_builder._source_fingerprint(moore_aot, watched)
+    if stamp_path.exists():
+        cached = json.loads(stamp_path.read_text(encoding="utf-8"))
+        names = cached.get("kernels", [])
+        if (
+            cached.get("fingerprint") == fingerprint
+            and names
+            and (out_dir / "_triton_aot.hpp").exists()
+            and (out_dir / "moore_aot.hpp").exists()
+            and (out_dir / "moore_kernels.hpp").exists()
+            and (out_dir / "moore_kernels.cpp").exists()
+            and all((out_dir / f"{name}.inc").exists() for name in names)
+        ):
+            return
+
+    exporter = _make_exporter()
+    kernel_names = []
+    for spec in specs:
+        artifact = lower(
+            spec.layout,
+            spec.application,
+            list(spec.tensors),
+            backend="triton",
+            kernel_name=spec.name,
+            max_num_configs=1,
+        )
+        export_kwargs = {
+            "block": spec.block,
+            "num_warps": spec.num_warps,
+            "num_stages": spec.num_stages,
+            "const_strides": spec.const_strides,
+            "aligned_inputs": spec.aligned_inputs,
+            "divisible_by": spec.divisible_by,
+            "constexpr_params": spec.constexpr_params,
+        }
+        if spec.extra_export_kwargs:
+            export_kwargs.update(spec.extra_export_kwargs)
+        exporter(artifact, out_dir, **export_kwargs)
+        kernel_names.append(spec.name)
+
+    triton_builder._emit_wrappers(
+        out_dir, "moore", moore_aot, kernel_names, _SCRATCH_BACKEND_CPP
+    )
+    stamp_path.write_text(
+        json.dumps({"fingerprint": fingerprint, "kernels": kernel_names}, indent=2),
+        encoding="utf-8",
     )
 
 

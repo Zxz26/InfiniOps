@@ -22,17 +22,15 @@ struct MooreFlashAttnWithKvcacheTraits {
   static constexpr ninetoothed::VisionAttnMode kVisionMode =
       ninetoothed::VisionAttnMode::kWmma128;
 
-  static bool decode_bound_ok(int64_t batch, int64_t bound,
-                              int64_t table_pitch) {
-    return (batch <= 4 && (bound == 0 || bound >= 64)) ||
-           (batch > 4 && (bound >= 128 || (bound == 0 && table_pitch >= 2)));
+  static bool decode_bound_ok(int64_t /*batch*/, int64_t bound,
+                              int64_t /*table_pitch*/) {
+    return bound == 0 || bound >= 64;
   }
 
   static int64_t select_splits(int64_t batch, int64_t bound,
-                               int64_t table_pitch) {
+                               int64_t /*table_pitch*/) {
     if (batch > 4) {
-      const int64_t eff_bound = (bound > 0) ? bound : table_pitch * 256;
-      return (eff_bound >= 512) ? 8 : 4;
+      return 4;
     }
     return (bound == 0 || bound >= 512) ? 16 : 4;
   }
