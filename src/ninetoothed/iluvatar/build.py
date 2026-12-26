@@ -1,5 +1,6 @@
 """Build the NineToothed Iluvatar CoreX Triton AOT kernel library."""
 
+import importlib.util
 from pathlib import Path
 import sys
 
@@ -50,6 +51,14 @@ struct ScratchBackend {
 """
 
 
+def _load_local_recipe(path: Path, module_name: str):
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
 def main(argv):
     if len(argv) != 2:
         raise SystemExit(f"Usage: `{argv[0]} <output-dir>`.")
@@ -60,6 +69,12 @@ def main(argv):
 
     import triton_builder
 
+    gemm_recipe = Path(__file__).resolve().parent / "ops" / "gemm" / "recipe.py"
+
+    def _append_local_gemm(specs, prefix, dtypes):
+        mod = _load_local_recipe(gemm_recipe, "_infiniops_nt_iluvatar_gemm")
+        return [*specs, *mod.kernel_specs(prefix, dtypes)]
+
     triton_builder.build_platform(
         Path(argv[1]),
         platform="iluvatar",
@@ -69,6 +84,8 @@ def main(argv):
         build_script=Path(__file__),
         scratch_backend_cpp=_SCRATCH_BACKEND_CPP,
         kernel_overrides=ILUVATAR_KERNEL_OVERRIDES,
+        spec_transform=_append_local_gemm,
+        extra_watched=(gemm_recipe,),
     )
 
 
