@@ -59,7 +59,7 @@ OP_CONFIGS = (
         {
             "schedule": "strided",
             "kv_heads_list": (4,),
-            "split_configs": ((4, 2, 64, 1), (8, 2, 64, 1), (16, 2, 32, 2)),
+            "split_configs": ((4, 2, 32, 1), (8, 2, 32, 1), (16, 2, 32, 1)),
             "merge_warps": 2,
             "split_aligned": (0, 1, 2, 7, 8),
             "merge_aligned": (0, 1, 2),

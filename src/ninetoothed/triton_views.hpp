@@ -7,9 +7,9 @@
 #include <initializer_list>
 #include <stdexcept>
 
+#include "../tensor.h"
 #include "data_type.h"
 #include "device.h"
-#include "tensor.h"
 
 namespace infini::ops::ninetoothed {
 

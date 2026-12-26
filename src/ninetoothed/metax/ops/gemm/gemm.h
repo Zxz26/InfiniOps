@@ -14,7 +14,7 @@ namespace detail {
 struct MetaxGemmTraits {
   static constexpr Device::Type kDevice = Device::Type::kMetax;
   using View = ::ninetoothed::metax::View;
-  static constexpr bool kEnableSlot9 = true;
+  static constexpr bool kEnableSlot9 = false;
   static constexpr bool kEnableM1 = true;
   static constexpr bool kEnableMultiM = true;
   static constexpr int64_t kMinM = 1;
